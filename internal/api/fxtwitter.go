@@ -109,7 +109,7 @@ func fxGet(ctx context.Context, label, path string, params []param,
 	js := gjson.Parse(resp.body)
 
 	reason := strconv.Itoa(resp.status) + " " + http.StatusText(resp.status)
-	if msg := getStr(js.Get("message")); msg != "" {
+	if msg := js.Get("message").Str; msg != "" {
 		reason += ", " + msg
 	}
 
@@ -143,12 +143,12 @@ func parseFxUser(js gjson.Result) types.User {
 		return types.User{}
 	}
 	u := types.User{
-		ID:        getStr(js.Get("id")),
-		Username:  getStr(js.Get("screen_name")),
-		Fullname:  getStr(js.Get("name")),
-		Location:  getStr(js.Get("location")),
-		Website:   getStr(js.Get("website.url")),
-		UserPic:   fxAvatar(getStr(js.Get("avatar_url"))),
+		ID:        js.Get("id").Str,
+		Username:  js.Get("screen_name").Str,
+		Fullname:  js.Get("name").Str,
+		Location:  js.Get("location").Str,
+		Website:   js.Get("website.url").Str,
+		UserPic:   fxAvatar(js.Get("avatar_url").Str),
 		Following: getInt(js.Get("following")),
 		Followers: getInt(js.Get("followers")),
 		Tweets:    getInt(js.Get("statuses")),
@@ -157,11 +157,11 @@ func parseFxUser(js gjson.Result) types.User {
 		Protected: getBool(js.Get("protected")),
 		JoinDate:  parser.GetTime(js.Get("joined")),
 	}
-	if banner := fxImage(getStr(js.Get("banner_url"))); banner != "" {
+	if banner := fxImage(js.Get("banner_url").Str); banner != "" {
 		u.Banner = banner + "/1500x500"
 	}
 	if getBool(js.Get("verification.verified")) {
-		switch getStr(js.Get("verification.type")) {
+		switch js.Get("verification.type").Str {
 		case "government":
 			u.VerifiedType = types.VerifiedGovernment
 		case "organization", "business":
@@ -182,14 +182,14 @@ func parseFxVideo(js gjson.Result) types.Video {
 	v := types.Video{
 		Size:         fxMediaSize(js),
 		Available:    true,
-		Thumb:        fxImage(getStr(js.Get("thumbnail_url"))),
-		Title:        getStr(js.Get("altText")),
-		DurationMs:   int(getFloat(js.Get("duration")) * 1000),
+		Thumb:        fxImage(js.Get("thumbnail_url").Str),
+		Title:        js.Get("altText").Str,
+		DurationMs:   int(js.Get("duration").Num * 1000),
 		PlaybackType: types.VideoM3u8,
 	}
 	for _, f := range items(js.Get("formats")) {
-		u := getStr(f.Get("url"))
-		if getStr(f.Get("container")) == "m3u8" {
+		u := f.Get("url").Str
+		if f.Get("container").Str == "m3u8" {
 			v.Variants = append(v.Variants, types.VideoVariant{ContentType: types.VideoM3u8, URL: u})
 		} else {
 			v.Variants = append(v.Variants, types.VideoVariant{
@@ -205,22 +205,22 @@ func parseFxVideo(js gjson.Result) types.Video {
 
 func parseFxMedia(js gjson.Result, t *types.Tweet) {
 	for _, m := range items(js.Get("all")) {
-		switch getStr(m.Get("type")) {
+		switch m.Get("type").Str {
 		case "photo":
-			u, _, _ := strings.Cut(getStr(m.Get("url")), "?")
+			u, _, _ := strings.Cut(m.Get("url").Str, "?")
 			t.Media = append(t.Media, types.Media{Kind: types.PhotoMedia, Photo: types.Photo{
 				Size:    fxMediaSize(m),
 				URL:     fxImage(u),
-				AltText: getStr(m.Get("altText")),
+				AltText: m.Get("altText").Str,
 			}})
 		case "video":
 			t.Media = append(t.Media, types.Media{Kind: types.VideoMedia, Video: parseFxVideo(m)})
 		case "gif":
 			t.Media = append(t.Media, types.Media{Kind: types.GifMedia, Gif: types.Gif{
 				Size:    fxMediaSize(m),
-				URL:     fxImage(getStr(m.Get("url"))),
-				Thumb:   fxImage(getStr(m.Get("thumbnail_url"))),
-				AltText: getStr(m.Get("altText")),
+				URL:     fxImage(m.Get("url").Str),
+				Thumb:   fxImage(m.Get("thumbnail_url").Str),
+				AltText: m.Get("altText").Str,
 			}})
 		}
 	}
@@ -264,7 +264,7 @@ func nimDuration(d time.Duration) string {
 func parseFxPoll(js gjson.Result) *types.Poll {
 	p := &types.Poll{}
 	for _, c := range items(js.Get("choices")) {
-		p.Options = append(p.Options, getStr(c.Get("label")))
+		p.Options = append(p.Options, c.Get("label").Str)
 		p.Values = append(p.Values, getInt(c.Get("count")))
 	}
 	p.Votes = getInt(js.Get("total_votes"))
@@ -273,7 +273,7 @@ func parseFxPoll(js gjson.Result) *types.Poll {
 	}
 
 	p.Status = "Final results"
-	ends, err := time.Parse("2006-01-02T15:04:05.000Z", getStr(js.Get("ends_at")))
+	ends, err := time.Parse("2006-01-02T15:04:05.000Z", js.Get("ends_at").Str)
 	if now := time.Now(); err == nil && ends.After(now) {
 		timeLeft := nimDuration(ends.Sub(now))
 		p.Status = timeLeft[:max(0, strings.Index(timeLeft, ","))]
@@ -291,11 +291,11 @@ func parseFxCard(js gjson.Result, embedCard string) *types.Card {
 	}
 	return &types.Card{
 		Kind:  kind,
-		URL:   getStr(js.Get("url")),
-		Dest:  getStr(js.Get("domain")),
-		Title: getStr(js.Get("title")),
-		Text:  getStr(js.Get("description")),
-		Image: fxImage(getStr(js.Get("image.url"))),
+		URL:   js.Get("url").Str,
+		Dest:  js.Get("domain").Str,
+		Title: js.Get("title").Str,
+		Text:  js.Get("description").Str,
+		Image: fxImage(js.Get("image.url").Str),
 	}
 }
 
@@ -303,8 +303,8 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 	if !js.IsObject() {
 		return &types.Tweet{}
 	}
-	if getStr(js.Get("type")) == "tombstone" {
-		return &types.Tweet{Text: getStr(js.Get("message"))}
+	if js.Get("type").Str == "tombstone" {
+		return &types.Tweet{Text: js.Get("message").Str}
 	}
 
 	t := &types.Tweet{
@@ -319,7 +319,7 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 			Quotes:   getInt(js.Get("quotes")),
 			Likes:    getInt(js.Get("likes")),
 			Views:    getInt(js.Get("views")),
-			Source:   getStr(js.Get("source")),
+			Source:   js.Get("source").Str,
 		},
 	}
 
@@ -330,7 +330,7 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 		t.Poll = parseFxPoll(poll)
 	}
 	if card := js.Get("card"); notNull(card) {
-		t.Card = parseFxCard(card, getStr(js.Get("embed_card")))
+		t.Card = parseFxCard(card, js.Get("embed_card").Str)
 	}
 	if media := js.Get("media"); notNull(media) {
 		parseFxMedia(media, t)
@@ -340,23 +340,23 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 	}
 
 	if tr := js.Get("translation"); notNull(tr) {
-		t.Translation = parser.ExpandGrokTranslation(getStr(tr.Get("text")), nil)
-		t.TransLang = getStr(tr.Get("source_lang"))
-		t.TransTarget = getStr(tr.Get("target_lang"))
+		t.Translation = parser.ExpandGrokTranslation(tr.Get("text").Str, nil)
+		t.TransLang = tr.Get("source_lang").Str
+		t.TransTarget = tr.Get("target_lang").Str
 		t.Translatable = t.Translation != ""
 	}
 	article := js.Get("article")
-	hasArticle := getStr(article.Get("title")) != ""
+	hasArticle := article.Get("title").Str != ""
 	if hasArticle {
 		t.ArticlePreview = &types.ArticlePreview{
-			Title:       getStr(article.Get("title")),
-			PreviewText: getStr(article.Get("preview_text")),
-			CoverImage:  fxImage(getStr(article.Get("cover_media.media_info.original_img_url"))),
+			Title:       article.Get("title").Str,
+			PreviewText: article.Get("preview_text").Str,
+			CoverImage:  fxImage(article.Get("cover_media.media_info.original_img_url").Str),
 			TweetID:     t.ID,
 		}
 	}
 
-	parser.ExpandFxText(t, js.Get("raw_text"), getStr(js.Get("replying_to.screen_name")),
+	parser.ExpandFxText(t, js.Get("raw_text"), js.Get("replying_to.screen_name").Str,
 		t.Quote != nil, hasArticle)
 
 	// Reposts arrive as the original post, naming the reposter.
@@ -366,10 +366,10 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 			Time:      t.Time,
 			Available: true,
 			User: types.User{
-				ID:       getStr(reposter.Get("id")),
-				Username: getStr(reposter.Get("screen_name")),
-				Fullname: getStr(reposter.Get("name")),
-				UserPic:  fxAvatar(getStr(reposter.Get("avatar_url"))),
+				ID:       reposter.Get("id").Str,
+				Username: reposter.Get("screen_name").Str,
+				Fullname: reposter.Get("name").Str,
+				UserPic:  fxAvatar(reposter.Get("avatar_url").Str),
 			},
 			Retweet: t,
 		}
@@ -378,7 +378,7 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 }
 
 func parseFxTimeline(js gjson.Result, after string) types.Timeline {
-	tl := types.Timeline{Beginning: after == "", Bottom: getStr(js.Get("cursor.bottom"))}
+	tl := types.Timeline{Beginning: after == "", Bottom: js.Get("cursor.bottom").Str}
 	for _, status := range items(js.Get("results")) {
 		if t := parseFxTweet(status); t.ID != 0 {
 			tl.Content = append(tl.Content, types.Tweets{t})
@@ -391,7 +391,7 @@ func parseFxUsers(js gjson.Result, after string, kind types.QueryKind) types.Res
 	res := types.Result[types.User]{
 		Beginning: after == "",
 		Query:     types.Query{Kind: kind},
-		Bottom:    getStr(js.Get("cursor.bottom")),
+		Bottom:    js.Get("cursor.bottom").Str,
 	}
 	for _, u := range items(js.Get("results")) {
 		if parsed := parseFxUser(u); parsed.ID != "" {
@@ -411,7 +411,7 @@ func pageParams(count int, after string) []param {
 
 // fxUser fetches a profile. handle is a username, or "id:<rest_id>".
 func fxUser(ctx context.Context, handle string) (types.User, error) {
-	if !handlePattern.MatchString(handle) && !(strings.HasPrefix(handle, "id:") && isDigits(handle[3:])) {
+	if !utils.ValidHandle(handle) && !(strings.HasPrefix(handle, "id:") && utils.ValidateNumber(handle[3:]) != "") {
 		return types.User{}, nil
 	}
 	js, err := fxGet(ctx, "profile", "profile/"+handle, nil, true)
@@ -419,13 +419,13 @@ func fxUser(ctx context.Context, handle string) (types.User, error) {
 		return types.User{}, err
 	}
 	if js.Get("code").Int() == 404 {
-		if getStr(js.Get("reason")) == "suspended" {
+		if js.Get("reason").Str == "suspended" {
 			return types.User{Suspended: true}, nil
 		}
 		return types.User{}, &fxError{"FxTwitter profile: 404 Not Found"}
 	}
 	u := parseFxUser(js.Get("user"))
-	if u.ID == "" || !isDigits(u.ID) || !handlePattern.MatchString(u.Username) {
+	if utils.ValidateNumber(u.ID) == "" || !utils.ValidHandle(u.Username) {
 		return types.User{}, &fxError{"FxTwitter profile: missing user"}
 	}
 	return u, nil
@@ -449,15 +449,13 @@ func fxUserTimeline(ctx context.Context, userID, tab string, count int, after st
 	return tl, nil
 }
 
-// fxConnections lists followers or following; kind is QueryFollowers or
-// QueryFollowing.
-func fxConnections(ctx context.Context, userID string, kind types.QueryKind, count int,
-	after string) (types.Result[types.User], error) {
+// Connections lists the followers or following tab of a profile.
+func Connections(ctx context.Context, userID string, kind types.QueryKind, after string) (types.Result[types.User], error) {
 	if userID == "" {
 		return types.Result[types.User]{}, nil
 	}
 	tab := string(kind)
-	js, err := fxGet(ctx, "profile/"+tab, "profile/id:"+userID+"/"+tab, pageParams(count, after), false)
+	js, err := fxGet(ctx, "profile/"+tab, "profile/id:"+userID+"/"+tab, pageParams(20, after), false)
 	if err != nil {
 		return types.Result[types.User]{}, err
 	}

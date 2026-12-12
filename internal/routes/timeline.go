@@ -15,6 +15,7 @@ import (
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
+	"github.com/perennialtech/nitter/internal/utils"
 	"github.com/perennialtech/nitter/internal/views"
 )
 
@@ -60,38 +61,12 @@ func (c *ctx) timelineQuery(tab, name, mediaView string) types.Query {
 	return types.Query{Kind: types.QueryPosts, FromUser: []string{name}}
 }
 
-// group runs functions concurrently and returns the first error.
-type group struct {
-	wg  sync.WaitGroup
-	mu  sync.Mutex
-	err error
-}
-
-func (g *group) go_(f func() error) {
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
-		if err := f(); err != nil {
-			g.mu.Lock()
-			if g.err == nil {
-				g.err = err
-			}
-			g.mu.Unlock()
-		}
-	}()
-}
-
-func (g *group) wait() error {
-	g.wg.Wait()
-	return g.err
-}
-
 func searchTweets(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
 	if len(q.FromUser) == 0 {
 		return cache.CommunityPostSearch(ctx, q, after)
 	}
 	cursor, _ := strings.CutPrefix(after, cache.MultiUserCursorPrefix)
-	tl, err := cache.MultiUserTimeline(ctx, q, q.FromUser, cache.TimelineKindFor(q), cursor)
+	tl, err := cache.MultiUserTimeline(ctx, q, q.FromUser, cursor)
 	if tl.Bottom != "" {
 		tl.Bottom = cache.MultiUserCursorPrefix + tl.Bottom
 	}
@@ -101,15 +76,12 @@ func searchTweets(ctx context.Context, q types.Query, after string) (types.Timel
 func fetchProfile(ctx context.Context, after string, q types.Query,
 	skipRail, rss, emptyTweets bool) (types.Profile, error) {
 	name := q.FromUser[0]
-	userID, err := cache.UserID(ctx, name)
+	user, err := cache.User(ctx, name)
 	if err != nil {
 		return types.Profile{}, err
 	}
-	switch userID {
-	case "":
-		return types.Profile{User: types.User{Username: name}}, nil
-	case "suspended":
-		return types.Profile{User: types.User{Username: name, Suspended: true}}, nil
+	if user.Suspended || user.ID == "" {
+		return types.Profile{User: types.User{Username: name, Suspended: user.Suspended}}, nil
 	}
 
 	// Cursors from before a deployment can still be in visitors' pages.
@@ -118,15 +90,8 @@ func fetchProfile(ctx context.Context, after string, q types.Query,
 		after = ""
 	}
 
-	user, err := cache.User(ctx, name, true)
-	if err != nil {
-		return types.Profile{}, err
-	}
-	info, err := cache.AccountInfo(ctx, name, false)
-	if err != nil {
-		return types.Profile{}, err
-	}
-	if user.Protected || user.Suspended {
+	info := cache.CachedAccountInfo(name)
+	if user.Protected {
 		return types.Profile{
 			User:        user,
 			Tweets:      types.Timeline{Query: q, Beginning: after == ""},
@@ -140,22 +105,16 @@ func fetchProfile(ctx context.Context, after string, q types.Query,
 		rail    types.PhotoRail
 	)
 	if !skipRail && q.Kind != types.QueryMedia {
-		g.Go(func() { rail, _ = cache.PhotoRail(ctx, userID) })
+		g.Go(func() { rail, _ = cache.PhotoRail(ctx, user.ID) })
 	}
 	switch q.Kind {
-	case types.QueryPosts:
-		profile, err = cache.UserTweets(ctx, userID, types.TimelineTweets, after, rss)
-	case types.QueryReplies:
-		profile, err = cache.UserTweets(ctx, userID, types.TimelineReplies, after, rss)
+	case types.QueryPosts, types.QueryReplies, types.QueryArticles, types.QueryReposts:
+		profile, err = cache.UserTweets(ctx, user.ID, cache.TimelineKindFor(q), after, rss && q.Kind != types.QueryReposts)
 	case types.QueryMedia:
-		profile, err = cache.UserMediaTimeline(ctx, userID, name, q, after)
-	case types.QueryArticles:
-		profile, err = cache.UserTweets(ctx, userID, types.TimelineArticles, after, rss)
-	case types.QueryReposts:
-		profile, err = cache.UserTweets(ctx, userID, types.TimelineReposts, after, false)
+		profile, err = cache.UserMediaTimeline(ctx, user.ID, name, q, after)
 	default:
 		if emptyTweets {
-			profile = types.Profile{Tweets: types.Timeline{Beginning: after == "", Query: q}}
+			profile.Tweets.Beginning = after == ""
 		} else {
 			profile.Tweets, err = searchTweets(ctx, q, after)
 		}
@@ -232,8 +191,8 @@ func (c *ctx) respUserID() error {
 }
 
 func (s *Server) timelineRoutes() {
-	s.get("/i/user/@user_id", func(c *ctx) error { return c.respUserID() })
-	s.get("/intent/user", func(c *ctx) error { return c.respUserID() })
+	s.get("/i/user/@user_id", (*ctx).respUserID)
+	s.get("/intent/user", (*ctx).respUserID)
 	s.get("/intent/follow/?", func(c *ctx) error {
 		username := c.query.Get("screen_name")
 		if username == "" {
@@ -244,10 +203,10 @@ func (s *Server) timelineRoutes() {
 
 	s.get("/@name/about/?", func(c *ctx) error {
 		name := c.param("name")
-		if !allIn(name, isUsernameChar) {
+		if !allIn(name, utils.IsUsernameChar) {
 			return errPass
 		}
-		info, err := cache.AccountInfo(c.r.Context(), name, true)
+		info, err := cache.AccountInfo(c.r.Context(), name)
 		if err != nil {
 			return err
 		}
@@ -262,31 +221,21 @@ func (s *Server) timelineRoutes() {
 
 	s.get("/@name/@kind/?", func(c *ctx) error {
 		name, kind := c.param("name"), c.param("kind")
-		if kind != "followers" && kind != "following" || !allIn(name, isUsernameChar) {
+		if kind != "followers" && kind != "following" || !allIn(name, utils.IsUsernameChar) {
 			return errPass
 		}
 		ctx := c.r.Context()
-		userID, err := cache.UserID(ctx, name)
+		user, err := cache.User(ctx, name)
 		if err != nil {
 			return err
 		}
-		if userID == "" {
-			return c.fail(http.StatusNotFound, `User "`+name+`" not found`)
-		}
-		if userID == "suspended" {
+		if user.Suspended {
 			return c.fail(http.StatusOK, formatters.Suspended(name))
 		}
-		isFollowers := kind == "followers"
-		user, err := cache.User(ctx, name, true)
-		if err != nil {
-			return err
+		if user.ID == "" {
+			return c.fail(http.StatusNotFound, `User "`+name+`" not found`)
 		}
-		var results types.Result[types.User]
-		if isFollowers {
-			results, err = api.GraphFollowers(ctx, userID, c.cursor())
-		} else {
-			results, err = api.GraphFollowing(ctx, userID, c.cursor())
-		}
+		results, err := api.Connections(ctx, user.ID, types.QueryKind(kind), c.cursor())
 		if err != nil {
 			return err
 		}
@@ -295,7 +244,7 @@ func (s *Server) timelineRoutes() {
 				views.PageOpts{TitleText: "Protected account @" + name})
 		}
 		tab, title := "Following", "People followed by @"+name
-		if isFollowers {
+		if kind == "followers" {
 			tab, title = "Followers", "People following @"+name
 		}
 		html := views.RenderUserList(user, results, c.prefs(), c.r.URL.EscapedPath(), tab)
@@ -307,7 +256,7 @@ func (s *Server) timelineRoutes() {
 		name, tab := c.param("name"), c.param("tab")
 		if strings.Contains(name, ".") ||
 			slices.Contains([]string{"pic", "gif", "video", "search", "settings", "login", "intent", "i"}, name) ||
-			!allIn(name, func(b byte) bool { return isUsernameChar(b) || b == ',' }) ||
+			!allIn(name, func(b byte) bool { return utils.IsUsernameChar(b) || b == ',' }) ||
 			!slices.Contains([]string{"with_replies", "media", "search", "articles", "reposts", ""}, tab) ||
 			(tab == "articles" || tab == "reposts") && strings.Contains(name, ",") {
 			return errPass
@@ -325,32 +274,30 @@ func (s *Server) timelineRoutes() {
 
 		// used by infinite scroll
 		if c.query.Get("scroll") != "" {
-			if len(q.FromUser) != 1 {
-				tl, err := searchTweets(c.r.Context(), q, after)
-				if err != nil {
-					return err
-				}
-				if len(tl.Content) == 0 {
-					if tl.Bottom == "" {
-						return c.status(http.StatusNoContent)
-					}
-					return c.html(http.StatusOK, string(views.RenderMore(tl.Query, tl.Bottom, "", "")))
-				}
-				tl.Beginning = true
-				return c.html(http.StatusOK, string(views.RenderTweetSearch(tl, p, c.fullPath(), nil)))
+			multi := len(q.FromUser) != 1
+			var tl types.Timeline
+			var err error
+			if multi {
+				tl, err = searchTweets(c.r.Context(), q, after)
+			} else {
+				var profile types.Profile
+				profile, err = fetchProfile(c.r.Context(), after, q, true, false, false)
+				tl = profile.Tweets
 			}
-			profile, err := fetchProfile(c.r.Context(), after, q, true, false, false)
 			if err != nil {
 				return err
 			}
-			if len(profile.Tweets.Content) == 0 {
-				if profile.Tweets.Bottom == "" {
+			if len(tl.Content) == 0 {
+				if tl.Bottom == "" {
 					return c.status(http.StatusNoContent)
 				}
-				return c.html(http.StatusOK, string(views.RenderMore(profile.Tweets.Query, profile.Tweets.Bottom, "", "")))
+				return c.html(http.StatusOK, string(views.RenderMore(tl.Query, tl.Bottom, "", "")))
 			}
-			profile.Tweets.Beginning = true
-			return c.html(http.StatusOK, string(views.RenderTimelineTweets(profile.Tweets, p, c.fullPath(), nil)))
+			tl.Beginning = true
+			if multi {
+				return c.html(http.StatusOK, string(views.RenderTweetSearch(tl, p, c.fullPath(), nil)))
+			}
+			return c.html(http.StatusOK, string(views.RenderTimelineTweets(tl, p, c.fullPath(), nil)))
 		}
 
 		var rss string

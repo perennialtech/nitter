@@ -52,22 +52,22 @@ func TestMatchesQuery(t *testing.T) {
 		ReplyID: 0,
 	}
 
-	if !MatchesQuery(tweet, types.Query{Text: "go"}) {
+	if !Matcher(types.Query{Text: "go"})(tweet) {
 		t.Fatal("expected word-boundary match for 'go'")
 	}
-	if MatchesQuery(tweet, types.Query{Text: "launch"}) {
+	if Matcher(types.Query{Text: "launch"})(tweet) {
 		t.Fatal("expected 'launch' not to match substring of 'Launching'")
 	}
-	if !MatchesQuery(tweet, types.Query{Text: `"release chart"`}) {
+	if !Matcher(types.Query{Text: `"release chart"`})(tweet) {
 		t.Fatal("expected alt text match")
 	}
-	if !MatchesQuery(tweet, types.Query{Text: "rust OR go -python"}) {
+	if !Matcher(types.Query{Text: "rust OR go -python"})(tweet) {
 		t.Fatal("expected OR group with exclusion to match")
 	}
-	if MatchesQuery(tweet, types.Query{Text: "go -today"}) {
+	if Matcher(types.Query{Text: "go -today"})(tweet) {
 		t.Fatal("expected excluded term to reject tweet")
 	}
-	if !MatchesQuery(tweet, types.Query{Kind: types.QueryMedia}) || MatchesQuery(&types.Tweet{Text: "text"}, types.Query{Kind: types.QueryMedia}) {
+	if !Matcher(types.Query{Kind: types.QueryMedia})(tweet) || Matcher(types.Query{Kind: types.QueryMedia})(&types.Tweet{Text: "text"}) {
 		t.Fatal("wrong media fallback")
 	}
 	// Retweet media fallback
@@ -78,7 +78,7 @@ func TestMatchesQuery(t *testing.T) {
 			Media: []types.Media{{Kind: types.VideoMedia, Video: types.Video{Title: "clip"}}},
 		},
 	}
-	if !MatchesQuery(rt, types.Query{Kind: types.QueryMedia, Text: "clip"}) {
+	if !Matcher(types.Query{Kind: types.QueryMedia, Text: "clip"})(rt) {
 		t.Fatal("expected video in repost to match the media timeline")
 	}
 }

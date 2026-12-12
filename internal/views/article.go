@@ -84,7 +84,7 @@ func renderAtomicParagraph(par types.ArticleParagraph, a *types.Article, p *pref
 			}
 			items = append(items, map[string]any{
 				"Kind": m.Kind, "Vid": utils.MediaVidURL(m.URL, p.DirectMedia), "Orig": utils.MediaOrigPicURL(m.URL, p.DirectMedia),
-				"Small": smallPic(m.URL, p), "Size": m.Size,
+				"Small": thumbnail(m.URL, p, smallWebp), "Size": m.Size,
 			})
 		}
 		return exec("articleMedia", map[string]any{"Items": items, "Caption": entity.Caption, "P": p})
@@ -314,7 +314,7 @@ func RenderArticle(a *types.Article, p *prefs.Prefs, tweetID string) template.HT
 		"Date":        formatters.ShortTime(a.Time),
 		"Stats":       stats,
 		"CoverURL":    utils.MediaOrigPicURL(a.CoverImage, p.DirectMedia),
-		"CoverSrc":    smallPic(a.CoverImage, p),
+		"CoverSrc":    thumbnail(a.CoverImage, p, smallWebp),
 		"Body":        template.HTML(b.String()),
 	})
 }

@@ -3,195 +3,149 @@
 package auth
 
 import (
-	"bytes"
 	"encoding/json"
 	"strconv"
 	"time"
 )
 
-// object is a JSON object that keeps its keys in insertion order.
-type object []member
-
-type member struct {
-	key   string
-	value any
+type poolCounts struct {
+	Total   int `json:"total"`
+	Limited int `json:"limited"`
 }
 
-func (o *object) set(key string, value any) { *o = append(*o, member{key, value}) }
-
-func (o object) MarshalJSON() ([]byte, error) {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	for i, m := range o {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		k, _ := json.Marshal(m.key)
-		b.Write(k)
-		b.WriteByte(':')
-		v, err := json.Marshal(m.value)
-		if err != nil {
-			return nil, err
-		}
-		b.Write(v)
-	}
-	b.WriteByte('}')
-	return b.Bytes(), nil
-}
-
-func snowflakeToEpoch(flake int64) int64 {
-	return ((flake >> 22) + 1288834974657) / 1000
+type health struct {
+	Sessions struct {
+		poolCounts
+		OAuth  poolCounts `json:"oauth"`
+		Cookie poolCounts `json:"cookie"`
+		Guest  struct {
+			poolCounts
+			PendingRotation int `json:"pendingRotation"`
+			PoolSize        int `json:"poolSize"`
+		} `json:"guest"`
+		Oldest  string `json:"oldest"`
+		Newest  string `json:"newest"`
+		Average string `json:"average"`
+	} `json:"sessions"`
+	Requests struct {
+		Total int            `json:"total"`
+		APIs  map[string]int `json:"apis"`
+	} `json:"requests"`
 }
 
 func formatEpoch(sec int64) string {
 	return time.Unix(sec, 0).Format("2006-01-02T15:04:05-07:00")
 }
 
-// HealthJSON reports the size and state of the session pools and the
-// requests they made in the current rate limit windows, for /.health.
+// HealthJSON counts requests in the current rate limit windows for /.health.
 func HealthJSON() []byte {
-	mu.Lock()
-	defer mu.Unlock()
+	var h health
+	h.Requests.APIs = make(map[string]int)
+	limited := make(map[int64]bool)
 	now := now()
-
-	var (
-		totalReqs                   int
-		limited                     = map[int64]bool{}
-		reqsPerAPI                  = map[string]int{}
-		oldest                      = now
-		newest, average             int64
-		oauthTotal, cookieTotal     int
-		oauthLimited, cookieLimited int
-		guestLimited, guestRotation int
-	)
-
-	countReqs := func(s *Session, prefix string) {
+	oldest, newest, average := now, int64(0), int64(0)
+	countRequests := func(s *Session, prefix string) {
 		for api, rl := range s.apis {
-			// no requests made with this session and endpoint since the limit reset
-			if rl.Reset < now {
-				continue
+			if rl.Reset >= now {
+				n := rl.Limit - rl.Remaining
+				h.Requests.APIs[prefix+api] += n
+				h.Requests.Total += n
 			}
-			reqs := rl.Limit - rl.Remaining
-			reqsPerAPI[prefix+api] += reqs
-			totalReqs += reqs
 		}
 	}
 
+	// Snapshot the counters under the pool lock. Format and encode outside it.
+	mu.Lock()
+	pools := &h.Sessions
+	pools.Total = len(sessionPool)
 	for _, s := range sessionPool {
-		created := snowflakeToEpoch(s.ID)
-		newest = max(newest, created)
+		created := ((s.ID >> 22) + 1288834974657) / 1000
 		oldest = min(oldest, created)
+		newest = max(newest, created)
 		average += created
 
-		switch s.Kind {
-		case OAuth:
-			oauthTotal++
-		case Cookie:
-			cookieTotal++
+		pool := &pools.OAuth
+		if s.Kind == Cookie {
+			pool = &pools.Cookie
 		}
+		pool.Total++
 		if s.limited {
 			limited[s.ID] = true
-			switch s.Kind {
-			case OAuth:
-				oauthLimited++
-			case Cookie:
-				cookieLimited++
-			}
+			pool.Limited++
 		}
-		countReqs(s, "")
+		countRequests(s, "")
 	}
 
+	pools.Guest.Total = len(guestPool)
+	pools.Guest.PoolSize = guestPoolSize
 	for _, s := range guestPool {
 		if s.limited {
-			guestLimited++
+			pools.Guest.Limited++
 		}
 		if needsRotation(s) {
-			guestRotation++
+			pools.Guest.PendingRotation++
 		}
-		countReqs(s, "guest:")
+		countRequests(s, "guest:")
 	}
+	mu.Unlock()
 
-	if len(sessionPool) > 0 {
-		average /= int64(len(sessionPool))
+	pools.Limited = len(limited)
+	if pools.Total > 0 {
+		average /= int64(pools.Total)
 	} else {
-		oldest, average = 0, 0
+		oldest = 0
 	}
-
-	sessions := object{
-		{"total", len(sessionPool)},
-		{"limited", len(limited)},
-		{"oauth", object{{"total", oauthTotal}, {"limited", oauthLimited}}},
-		{"cookie", object{{"total", cookieTotal}, {"limited", cookieLimited}}},
-		{"guest", object{
-			{"total", len(guestPool)},
-			{"limited", guestLimited},
-			{"pendingRotation", guestRotation},
-			{"poolSize", guestPoolSize},
-		}},
-		{"oldest", formatEpoch(oldest)},
-		{"newest", formatEpoch(newest)},
-		{"average", formatEpoch(average)},
-	}
-	out, _ := json.Marshal(object{
-		{"sessions", sessions},
-		{"requests", object{{"total", totalReqs}, {"apis", reqsPerAPI}}},
-	})
+	pools.Oldest = formatEpoch(oldest)
+	pools.Newest = formatEpoch(newest)
+	pools.Average = formatEpoch(average)
+	out, _ := json.Marshal(h)
 	return out
 }
 
-func debugAPIs(s *Session, now int64) object {
-	apis := object{}
-	for api, rl := range s.apis {
-		if rl.Reset > now {
-			apis.set(api, object{{"remaining", rl.Remaining}, {"reset", rl.Reset}})
-		}
-	}
-	return apis
-}
-
-// DebugJSON reports each session's state without its credentials, for
-// /.sessions.
+// DebugJSON includes only masked IDs, counters and rate limits. Never
+// serialize Session itself because it contains credentials.
 func DebugJSON() []byte {
-	mu.Lock()
-	defer mu.Unlock()
+	type limit struct {
+		Remaining int   `json:"remaining"`
+		Reset     int64 `json:"reset"`
+	}
 	now := now()
-	list := object{}
+	snapshot := func(s *Session) map[string]any {
+		apis := make(map[string]limit, len(s.apis))
+		for api, rl := range s.apis {
+			if rl.Reset > now {
+				apis[api] = limit{rl.Remaining, rl.Reset}
+			}
+		}
+		entry := map[string]any{"kind": s.Kind.String(), "apis": apis, "pending": s.pending}
+		if s.limited {
+			entry["limited"] = true
+		}
+		return entry
+	}
 
+	mu.Lock()
+	list := make(map[string]any, len(sessionPool)+len(guestPool))
 	for i, s := range sessionPool {
 		id := strconv.FormatInt(s.ID, 10)
 		if len(id) > 4 {
 			id = "..." + id[len(id)-4:]
 		}
-		js := object{
-			{"kind", s.Kind.String()},
-			{"userId", id},
-			{"apis", debugAPIs(s, now)},
-			{"pending", s.pending},
-		}
-		if s.limited {
-			js.set("limited", true)
-		}
+		entry := snapshot(s)
+		entry["userId"] = id
 		if s.suspended {
-			js.set("suspended", true)
+			entry["suspended"] = true
 		}
-		list.set("acct-"+strconv.Itoa(i), js)
+		list["acct-"+strconv.Itoa(i)] = entry
 	}
-
 	for i, s := range guestPool {
-		js := object{
-			{"kind", s.Kind.String()},
-			{"apis", debugAPIs(s, now)},
-			{"pending", s.pending},
-			{"requests", s.guestReqs},
-			{"ageSeconds", now - s.guestCreated},
-			{"needsRotation", needsRotation(s)},
-		}
-		if s.limited {
-			js.set("limited", true)
-		}
-		list.set("guest-"+strconv.Itoa(i), js)
+		entry := snapshot(s)
+		entry["requests"] = s.guestReqs
+		entry["ageSeconds"] = now - s.guestCreated
+		entry["needsRotation"] = needsRotation(s)
+		list["guest-"+strconv.Itoa(i)] = entry
 	}
-
+	mu.Unlock()
 	out, _ := json.Marshal(list)
 	return out
 }

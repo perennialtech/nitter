@@ -102,3 +102,26 @@ func TestPastedTwitterLink(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaProxyPaths(t *testing.T) {
+	oldKey, oldEncoding := hmacKey, base64Media
+	t.Cleanup(func() { Init(oldKey, oldEncoding) })
+	const link = "a+b/c"
+	for _, tc := range []struct {
+		b64             bool
+		prefix, payload string
+	}{
+		{false, "", "a%2Bb%2Fc"}, {true, "enc/", "YStiL2M="},
+	} {
+		Init("test", tc.b64)
+		if got := MediaPicURL(link, false); got != "/pic/"+tc.prefix+tc.payload {
+			t.Errorf("picture: %q", got)
+		}
+		if got := MediaOrigPicURL(link, false); got != "/pic/orig/"+tc.prefix+tc.payload {
+			t.Errorf("original: %q", got)
+		}
+		if got := MediaVidURL(link, false); got != "/video/"+tc.prefix+Hmac(link)+"/"+tc.payload {
+			t.Errorf("video: %q", got)
+		}
+	}
+}

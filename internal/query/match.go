@@ -3,61 +3,42 @@
 package query
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/perennialtech/nitter/internal/types"
+	"github.com/perennialtech/nitter/internal/utils"
 )
-
-func isWordChar(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
-}
-
-func IsHandle(name string) bool {
-	if len(name) == 0 || len(name) > 15 {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		if !isWordChar(name[i]) {
-			return false
-		}
-	}
-	return true
-}
 
 func searchTokens(text string) []string {
 	var tokens []string
-	var cur strings.Builder
+	start := 0
 	quoted := false
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if c == '"' {
+	for i := range len(text) {
+		switch text[i] {
+		case '"':
 			quoted = !quoted
-			cur.WriteByte(c)
-		} else if !quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-			if cur.Len() > 0 {
-				tokens = append(tokens, cur.String())
-				cur.Reset()
+		case ' ', '\t', '\n', '\r':
+			if !quoted {
+				if i > start {
+					tokens = append(tokens, text[start:i])
+				}
+				start = i + 1
 			}
-		} else {
-			cur.WriteByte(c)
 		}
 	}
-	if cur.Len() > 0 {
-		tokens = append(tokens, cur.String())
+	if start < len(text) {
+		tokens = append(tokens, text[start:])
 	}
 	return tokens
-}
-
-func cleanTerm(token string) string {
-	return strings.Trim(token, `"`)
 }
 
 func containsTerm(haystack, term string) bool {
 	if term == "" {
 		return true
 	}
-	startsWord := isWordChar(term[0])
-	endsWord := isWordChar(term[len(term)-1])
+	startsWord := utils.IsUsernameChar(term[0])
+	endsWord := utils.IsUsernameChar(term[len(term)-1])
 	for start := 0; start < len(haystack); {
 		idx := strings.Index(haystack[start:], term)
 		if idx < 0 {
@@ -71,7 +52,7 @@ func containsTerm(haystack, term string) bool {
 		if pos+len(term) < len(haystack) {
 			after = haystack[pos+len(term)]
 		}
-		if (!startsWord || !isWordChar(before)) && (!endsWord || !isWordChar(after)) {
+		if (!startsWord || !utils.IsUsernameChar(before)) && (!endsWord || !utils.IsUsernameChar(after)) {
 			return true
 		}
 		start = pos + 1
@@ -90,116 +71,101 @@ func Keywords(text string) string {
 	return strings.Join(terms, " ")
 }
 
-func effectiveMediaTweet(t *types.Tweet) *types.Tweet {
-	if len(t.Media) == 0 && t.Card == nil && t.Retweet != nil {
-		return t.Retweet
+func writeSearchText(b *strings.Builder, t *types.Tweet, depth int) {
+	if depth > 2 {
+		return
 	}
-	return t
-}
-
-func hasMedia(t *types.Tweet) bool {
-	src := effectiveMediaTweet(t)
-	return len(src.Media) > 0 || (src.Card != nil && (src.Card.Image != "" || src.Card.Video != nil))
-}
-
-func tweetSearchText(t *types.Tweet, depth int) string {
-	if t == nil || depth > 2 {
-		return ""
-	}
-	var b strings.Builder
 	b.WriteString(t.Text)
-	if t.Card != nil {
+	add := func(text string) {
 		b.WriteByte(' ')
-		b.WriteString(t.Card.Title)
-		b.WriteByte(' ')
-		b.WriteString(t.Card.Text)
-		b.WriteByte(' ')
-		b.WriteString(t.Card.Dest)
-		b.WriteByte(' ')
-		b.WriteString(t.Card.URL)
+		b.WriteString(text)
+	}
+	if c := t.Card; c != nil {
+		add(c.Title)
+		add(c.Text)
+		add(c.Dest)
+		add(c.URL)
 	}
 	if t.Poll != nil {
 		for _, opt := range t.Poll.Options {
-			b.WriteByte(' ')
-			b.WriteString(opt)
+			add(opt)
 		}
 	}
 	for _, m := range t.Media {
 		switch m.Kind {
 		case types.PhotoMedia:
-			b.WriteByte(' ')
-			b.WriteString(m.Photo.AltText)
+			add(m.Photo.AltText)
 		case types.VideoMedia:
-			b.WriteByte(' ')
-			b.WriteString(m.Video.Title)
-			b.WriteByte(' ')
-			b.WriteString(m.Video.Description)
+			add(m.Video.Title)
+			add(m.Video.Description)
 		case types.GifMedia:
-			b.WriteByte(' ')
-			b.WriteString(m.Gif.AltText)
+			add(m.Gif.AltText)
 		}
 	}
-	if t.Retweet != nil {
-		b.WriteByte(' ')
-		b.WriteString(tweetSearchText(t.Retweet, depth+1))
+	for _, nested := range []*types.Tweet{t.Retweet, t.Quote} {
+		if nested != nil {
+			b.WriteByte(' ')
+			writeSearchText(b, nested, depth+1)
+		}
 	}
-	if t.Quote != nil {
-		b.WriteByte(' ')
-		b.WriteString(tweetSearchText(t.Quote, depth+1))
-	}
-	return b.String()
 }
 
-func matchesSearchText(t *types.Tweet, text string) bool {
-	if strings.TrimSpace(text) == "" {
-		return true
+// Matcher prepares local search terms once for all the tweets in a page.
+func Matcher(q types.Query) func(*types.Tweet) bool {
+	var groups [][]string
+	var group, excluded []string
+	if strings.TrimSpace(q.Text) == "" {
+		q.Text = ""
 	}
-	haystack := strings.ToLower(tweetSearchText(t, 0))
-	groups := [][]string{{}}
-	var excluded []string
-	for _, token := range searchTokens(text) {
-		low := strings.ToLower(token)
-		if low == "or" {
-			groups = append(groups, nil)
-		} else if len(token) > 1 && token[0] == '-' {
-			excluded = append(excluded, strings.ToLower(cleanTerm(token[1:])))
-		} else {
-			groups[len(groups)-1] = append(groups[len(groups)-1], strings.ToLower(cleanTerm(token)))
-		}
-	}
-
-	hasPositive := false
-	matched := false
-	for _, group := range groups {
-		if len(group) == 0 {
-			continue
-		}
-		hasPositive = true
-		allMatch := true
-		for _, term := range group {
-			if !containsTerm(haystack, term) {
-				allMatch = false
-				break
+	for _, token := range searchTokens(strings.ToLower(q.Text)) {
+		switch {
+		case token == "or":
+			if len(group) > 0 {
+				groups = append(groups, group)
+				group = nil
 			}
-		}
-		if allMatch {
-			matched = true
-			break
+		case len(token) > 1 && token[0] == '-':
+			if term := strings.Trim(token[1:], `"`); term != "" {
+				excluded = append(excluded, term)
+			}
+		default:
+			group = append(group, strings.Trim(token, `"`))
 		}
 	}
-	if hasPositive && !matched {
-		return false
+	if len(group) > 0 {
+		groups = append(groups, group)
 	}
-
-	for _, term := range excluded {
-		if term != "" && containsTerm(haystack, term) {
+	return func(t *types.Tweet) bool {
+		if t == nil {
 			return false
 		}
+		if q.Kind == types.QueryMedia {
+			src := t
+			if len(t.Media) == 0 && t.Card == nil && t.Retweet != nil {
+				src = t.Retweet
+			}
+			if len(src.Media) == 0 && (src.Card == nil || src.Card.Image == "" && src.Card.Video == nil) {
+				return false
+			}
+		}
+		if len(groups) == 0 && len(excluded) == 0 {
+			return true
+		}
+		var b strings.Builder
+		writeSearchText(&b, t, 0)
+		text := strings.ToLower(b.String())
+		for _, term := range excluded {
+			if containsTerm(text, term) {
+				return false
+			}
+		}
+		return len(groups) == 0 || slices.ContainsFunc(groups, func(terms []string) bool {
+			for _, term := range terms {
+				if !containsTerm(text, term) {
+					return false
+				}
+			}
+			return true
+		})
 	}
-	return true
-}
-
-// MatchesQuery filters the profile posts already fetched from FxTwitter.
-func MatchesQuery(tweet *types.Tweet, q types.Query) bool {
-	return tweet != nil && (q.Kind != types.QueryMedia || hasMedia(tweet)) && matchesSearchText(tweet, q.Text)
 }

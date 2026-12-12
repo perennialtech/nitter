@@ -3,6 +3,7 @@
 package parser
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,14 +33,9 @@ var (
 	htRegex   = regexp.MustCompile(`(^|[^\w\-_./?])([#$]|＃)([\w_]+)`)
 	htReplace = `${1}<a href="/search?f=tweets&q=%23${3}">${2}${3}</a>`
 
-	xmlEscaper = strings.NewReplacer(
-		"<", "&lt;", ">", "&gt;", "&", "&amp;", `"`, "&quot;", "'", "&apos;")
 	entityEscaper   = strings.NewReplacer("&", unicodeAmp, "<", unicodeOpen, ">", unicodeClose)
 	entityUnescaper = strings.NewReplacer(unicodeAmp, "&amp;", unicodeOpen, xmlOpen, unicodeClose, xmlClose)
 )
-
-// xmlEscape is Nim's xmltree.escape.
-func xmlEscape(s string) string { return xmlEscaper.Replace(s) }
 
 type replaceKind int
 
@@ -58,17 +54,7 @@ type replaceSlice struct {
 }
 
 // cmpSlices is the Nim comparator, which compares x's start with y's end.
-func cmpSlices(x, y replaceSlice) int { return cmpInt(x.a, y.b) }
-
-func cmpInt(x, y int) int {
-	switch {
-	case x < y:
-		return -1
-	case x > y:
-		return 1
-	}
-	return 0
-}
+func cmpSlices(x, y replaceSlice) int { return cmp.Compare(x.a, y.b) }
 
 // deduplicate drops slices starting where an earlier one does, moving the
 // last element into the gap like Nim's seq.del.
@@ -90,33 +76,18 @@ func sortSlices(s []replaceSlice) { nimSort(s, cmpSlices) }
 
 // extractSlice reads an entity's [start, end) indices as an inclusive slice.
 func extractSlice(js gjson.Result) (int, int) {
-	ind := get(js, "indices")
+	ind := js.Get("indices")
 	return getInt(idx(ind, 0)), getInt(idx(ind, 1)) - 1
 }
 
-func extractURLs(repls []replaceSlice, js gjson.Result, textLen int, hideTwitter, hideArticle bool) []replaceSlice {
-	url := getExpandedURL(js, "")
-	a, b := extractSlice(js)
-
-	switch {
-	case hideArticle && utils.IsTwitterURL(url) && strings.Contains(url, "/article/"):
-		if a < textLen {
+func appendURL(repls []replaceSlice, url string, a, b, end int, hideTwitter, hideArticle bool) []replaceSlice {
+	if (hideTwitter && b+1 >= end || hideArticle && strings.Contains(url, "/article/")) && utils.IsTwitterURL(url) {
+		if a < end {
 			repls = append(repls, replaceSlice{kind: rkRemove, a: a, b: b})
 		}
-	case hideTwitter && b+1 >= textLen && utils.IsTwitterURL(url):
-		if a < textLen {
-			repls = append(repls, replaceSlice{kind: rkRemove, a: a, b: b})
-		}
-	default:
-		repls = append(repls, replaceSlice{kind: rkURL, url: url,
-			display: formatters.ShortLink(url), a: a, b: b})
+		return repls
 	}
-	return repls
-}
-
-func hashtagSlice(js gjson.Result) replaceSlice {
-	a, b := extractSlice(js)
-	return replaceSlice{kind: rkHashtag, a: a, b: b}
+	return append(repls, replaceSlice{kind: rkURL, url: url, display: formatters.ShortLink(url), a: a, b: b})
 }
 
 // replacedWith renders runes[start:end] with the replacements applied as
@@ -138,53 +109,39 @@ func isLinkable(url string) bool {
 // replacedWithText is replacedWith, passing the text outside the
 // replacements through text.
 func replacedWithText(runes []rune, repls []replaceSlice, start, end int, text func(string) string) string {
-	runeLen := len(runes)
-	safeStart := max(0, start)
-	safeEnd := min(runeLen, end)
-
-	var valid []replaceSlice
-	for _, rep := range repls {
-		if rep.a >= 0 && rep.b >= 0 && rep.b < runeLen && rep.a <= rep.b {
-			valid = append(valid, rep)
-		}
-	}
-
-	lowerBound := func(i int) int {
-		if i > 0 {
-			return min(valid[i-1].b+1, runeLen)
-		}
-		return safeStart
-	}
-
+	pos := max(0, start)
 	var sb strings.Builder
-	sb.Grow(runeLen)
-	for i, rep := range valid {
-		if lower := lowerBound(i); lower < rep.a {
-			sb.WriteString(text(string(runes[lower:rep.a])))
+	sb.Grow(len(runes))
+	for _, rep := range repls {
+		if rep.a < 0 || rep.a > rep.b || rep.b >= len(runes) {
+			continue
 		}
+		if pos < rep.a {
+			sb.WriteString(text(string(runes[pos:rep.a])))
+		}
+		pos = rep.b + 1
 		switch rep.kind {
 		case rkHashtag:
 			if rep.a+1 <= rep.b {
 				name := string(runes[rep.a+1 : rep.b+1])
 				symbol := string(runes[rep.a])
-				sb.WriteString(`<a href="/search?f=tweets&q=%23` + xmlEscape(name) + `">` +
+				sb.WriteString(`<a href="/search?f=tweets&q=%23` + formatters.EscapeXML(name) + `">` +
 					symbol + name + "</a>")
 			}
 		case rkMention:
-			sb.WriteString(`<a href="` + xmlEscape(rep.url) + `" title="` + xmlEscape(rep.display) +
+			sb.WriteString(`<a href="` + formatters.EscapeXML(rep.url) + `" title="` + formatters.EscapeXML(rep.display) +
 				`">` + string(runes[rep.a:rep.b+1]) + "</a>")
 		case rkURL:
 			if isLinkable(rep.url) {
-				sb.WriteString(`<a href="` + xmlEscape(rep.url) + `">` + xmlEscape(rep.display) + "</a>")
+				sb.WriteString(`<a href="` + formatters.EscapeXML(rep.url) + `">` + formatters.EscapeXML(rep.display) + "</a>")
 			} else {
-				sb.WriteString(xmlEscape(rep.display))
+				sb.WriteString(formatters.EscapeXML(rep.display))
 			}
 		}
 	}
 
-	restA, restB := lowerBound(len(valid)), safeEnd-1
-	if restA >= 0 && restA <= restB && restB <= runeLen {
-		sb.WriteString(text(string(runes[restA : restB+1])))
+	if end = min(len(runes), end); pos < end {
+		sb.WriteString(text(string(runes[pos:end])))
 	}
 	return sb.String()
 }
@@ -198,78 +155,78 @@ func linkUsersAndHashtags(s string) string {
 
 // expandBio renders a profile description, which X sends as plain text
 // (unlike tweet text), with its URL entities as links and the mentions and
-// hashtags in the text between them linked. xmlEscape's named entities,
-// unlike html.EscapeString's "&#39;", give the hashtag pattern nothing to
-// match.
+// hashtags in the text between them linked.
 func expandBio(bio string, repls []replaceSlice) string {
 	runes := []rune(bio)
 	repls = deduplicate(repls)
 	sortSlices(repls)
 	return replacedWithText(runes, repls, 0, len(runes), func(s string) string {
-		return linkUsersAndHashtags(xmlEscape(s))
+		return linkUsersAndHashtags(formatters.EscapeXML(s))
 	})
 }
 
 func expandUserEntities(user *types.User, js gjson.Result) {
-	ent := get(js, "entities")
-	if urls := get(ent, "url.urls"); notNull(urls) {
+	ent := js.Get("entities")
+	if urls := ent.Get("url.urls"); notNull(urls) {
 		user.Website = getExpandedURL(idx(urls, 0), "")
 	}
 
 	var repls []replaceSlice
-	for _, u := range arr(get(ent, "description.urls")) {
-		repls = extractURLs(repls, u, utf8.RuneCountInString(user.Bio)-1, false, false)
+	for _, u := range arr(ent.Get("description.urls")) {
+		a, b := extractSlice(u)
+		repls = appendURL(repls, getExpandedURL(u, ""), a, b, 0, false, false)
 	}
 	user.Bio = expandBio(user.Bio, repls)
 }
 
-func indexOf(s []string, v string) int { return slices.Index(s, v) }
+// X uses two entity layouts. Only the legacy layout supplies media URLs
+// and removes visible mentions from the list of reply recipients.
+type entityFields struct {
+	urls, hashtags, symbols, mentions string
+}
 
-func removeAt(s []string, i int) []string { return append(s[:i], s[i+1:]...) }
+var (
+	legacyFields = entityFields{"urls", "hashtags", "symbols", "user_mentions"}
+	modernFields = entityFields{"url_entities", "details.hashtag_entities", "details.cashtag_entities", "mention_entities"}
+)
 
-// expandTextEntities links the entities of text; start and end are Nim's
-// inclusive textSlice bounds, which callers fill from display_text_range.
-func expandTextEntities(tweet *types.Tweet, entities gjson.Result, text string, start, end int,
+func expandTextEntities(tweet *types.Tweet, entities gjson.Result, fields entityFields, text string, start, end int,
 	replyTo string, hasRedundantLink, hasArticle bool) {
-	hasCard := tweet.Card != nil
-
 	var repls []replaceSlice
-
-	for _, u := range arr(get(entities, "urls")) {
-		urlStr := str(get(u, "url"))
-		if urlStr == "" || !strings.Contains(text, urlStr) {
+	for _, u := range arr(entities.Get(fields.urls)) {
+		original := u.Get("url").Str
+		if original == "" || !strings.Contains(text, original) {
 			continue
 		}
-
-		repls = extractURLs(repls, u, end, hasRedundantLink, hasArticle)
-
-		if hasCard && urlStr == tweet.Card.URL {
-			tweet.Card.URL = getExpandedURL(u, "")
+		a, b := extractSlice(u)
+		url := getExpandedURL(u, "")
+		repls = appendURL(repls, url, a, b, end, hasRedundantLink, hasArticle)
+		if tweet.Card != nil && original == tweet.Card.URL {
+			tweet.Card.URL = url
 		}
 	}
-
-	for _, m := range arr(get(entities, "media")) {
-		repls = extractURLs(repls, m, end, true, false)
+	if fields == legacyFields {
+		for _, m := range arr(entities.Get("media")) {
+			a, b := extractSlice(m)
+			repls = appendURL(repls, getExpandedURL(m, ""), a, b, end, true, false)
+		}
 	}
-
-	for _, h := range arr(get(entities, "hashtags")) {
-		repls = append(repls, hashtagSlice(h))
+	for _, key := range []string{fields.hashtags, fields.symbols} {
+		for _, tag := range arr(entities.Get(key)) {
+			a, b := extractSlice(tag)
+			repls = append(repls, replaceSlice{kind: rkHashtag, a: a, b: b})
+		}
 	}
-
-	for _, s := range arr(get(entities, "symbols")) {
-		repls = append(repls, hashtagSlice(s))
-	}
-
-	for _, mention := range arr(get(entities, "user_mentions")) {
-		name := str(get(mention, "screen_name"))
+	for _, mention := range arr(entities.Get(fields.mentions)) {
+		name := mention.Get("screen_name").Str
 		a, b := extractSlice(mention)
-		i := indexOf(tweet.Reply, name)
+		i := slices.Index(tweet.Reply, name)
 
 		if a >= start {
 			repls = append(repls, replaceSlice{kind: rkMention, a: a, b: b,
-				url: "/" + name, display: str(get(mention, "name"))})
-			if i > -1 && name != replyTo {
-				tweet.Reply = removeAt(tweet.Reply, i)
+				url: "/" + name, display: mention.Get("name").Str})
+			if fields == legacyFields && i >= 0 && name != replyTo {
+				tweet.Reply = slices.Delete(tweet.Reply, i, i+1)
 			}
 		} else if i == -1 && tweet.ReplyID != 0 {
 			tweet.Reply = append(tweet.Reply, name)
@@ -287,79 +244,33 @@ func textRange(r gjson.Result) (int, int) {
 }
 
 func expandTweetEntities(tweet *types.Tweet, js gjson.Result, hasArticle bool) {
-	entities := get(js, "entities")
+	entities := js.Get("entities")
 	if isNull(entities) {
 		return
 	}
-	start, end := textRange(get(js, "display_text_range"))
-	hasQuote := getBool(get(js, "is_quote_status"))
+	start, end := textRange(js.Get("display_text_range"))
+	hasQuote := getBool(js.Get("is_quote_status"))
 	hasJobCard := tweet.Card != nil && tweet.Card.Kind == types.CardJobDetails
 
 	replyTo := ""
 	if tweet.ReplyID != 0 {
-		if reply := get(js, "in_reply_to_screen_name"); notNull(reply) {
-			replyTo = str(reply)
+		if reply := js.Get("in_reply_to_screen_name"); notNull(reply) {
+			replyTo = reply.Str
 			tweet.Reply = append(tweet.Reply, replyTo)
 		}
 	}
 
-	expandTextEntities(tweet, entities, tweet.Text, start, end, replyTo,
+	expandTextEntities(tweet, entities, legacyFields, tweet.Text, start, end, replyTo,
 		hasQuote || hasJobCard, hasArticle)
 }
 
-func expandTextEntitiesV2(tweet *types.Tweet, js gjson.Result, text string, start, end int,
-	hasRedundantLink, hasArticle bool) {
-	hasCard := tweet.Card != nil
-
-	var repls []replaceSlice
-
-	for _, u := range arr(get(js, "url_entities")) {
-		urlStr := str(get(u, "url"))
-		if urlStr == "" || !strings.Contains(text, urlStr) {
-			continue
-		}
-
-		repls = extractURLs(repls, u, end, hasRedundantLink, hasArticle)
-
-		if hasCard && urlStr == tweet.Card.URL {
-			tweet.Card.URL = getExpandedURL(u, "")
-		}
-	}
-
-	for _, h := range arr(get(js, "details.hashtag_entities")) {
-		repls = append(repls, hashtagSlice(h))
-	}
-
-	for _, c := range arr(get(js, "details.cashtag_entities")) {
-		repls = append(repls, hashtagSlice(c))
-	}
-
-	for _, mention := range arr(get(js, "mention_entities")) {
-		name := str(get(mention, "screen_name"))
-		a, b := extractSlice(mention)
-		i := indexOf(tweet.Reply, name)
-
-		if a >= start {
-			repls = append(repls, replaceSlice{kind: rkMention, a: a, b: b,
-				url: "/" + name, display: str(get(mention, "name"))})
-		} else if i == -1 && tweet.ReplyID != 0 {
-			tweet.Reply = append(tweet.Reply, name)
-		}
-	}
-
-	repls = deduplicate(repls)
-	sortSlices(repls)
-
-	tweet.Text = stripTrailing(replacedWith([]rune(text), repls, start, end))
-}
-
 func expandTweetEntitiesV2(tweet *types.Tweet, js gjson.Result, hasArticle bool) {
-	start, end := textRange(get(js, "details.display_text_range"))
+	start, end := textRange(js.Get("details.display_text_range"))
 	hasQuote := has(js, "quoted_tweet_results")
 	hasJobCard := tweet.Card != nil && tweet.Card.Kind == types.CardJobDetails
 	hasAttribution := tweet.Attribution != nil
 
-	expandTextEntitiesV2(tweet, js, tweet.Text, start, end,
+	expandTextEntities(tweet, js, modernFields, tweet.Text, start, end, "",
 		hasQuote || hasJobCard || hasAttribution, hasArticle)
 }
 
@@ -369,14 +280,14 @@ var (
 )
 
 func expandNoteTweetEntities(tweet *types.Tweet, js gjson.Result) {
-	entities := get(js, "entity_set")
+	entities := js.Get("entity_set")
 	if isNull(entities) {
 		return
 	}
-	text := noteEscaper.Replace(str(get(js, "text")))
+	text := noteEscaper.Replace(js.Get("text").Str)
 	hasAttribution := tweet.Attribution != nil
 
-	expandTextEntities(tweet, entities, text, 0, utf8.RuneCountInString(text), "",
+	expandTextEntities(tweet, entities, legacyFields, text, 0, utf8.RuneCountInString(text), "",
 		hasAttribution, false)
 
 	tweet.Text = noteUnescaper.Replace(tweet.Text)
@@ -404,7 +315,7 @@ func unescapeEntityText(html string) string { return entityUnescaper.Replace(htm
 func getIndex(js gjson.Result) int {
 	index := -1
 	if js.Type == gjson.String {
-		n, ok := nimParseInt(js.Str)
+		n, ok := parseInt(js.Str)
 		if !ok {
 			return -1
 		}
@@ -426,9 +337,9 @@ func expandBirdwatchEntities(text string, entities gjson.Result) string {
 	var repls []replaceSlice
 
 	for _, entity := range arr(entities) {
-		fromIdx := getIndex(sel(get(entity, "fromIndex"), get(entity, "from_index")))
-		toIdx := getIndex(sel(get(entity, "toIndex"), get(entity, "to_index")))
-		url := localizeExternalLink(str(get(entity, "ref.url")))
+		fromIdx := getIndex(first(entity, "fromIndex", "from_index"))
+		toIdx := getIndex(first(entity, "toIndex", "to_index"))
+		url := localizeExternalLink(entity.Get("ref.url").Str)
 		if url != "" && fromIdx >= 0 && toIdx > fromIdx && toIdx <= len(runes) {
 			repls = append(repls, replaceSlice{kind: rkURL, a: fromIdx, b: toIdx - 1,
 				url: url, display: string(runes[fromIdx:toIdx])})
@@ -444,7 +355,7 @@ func expandBirdwatchEntities(text string, entities gjson.Result) string {
 }
 
 func indexSlice(js gjson.Result) (int, int) {
-	ind := get(js, "indices")
+	ind := js.Get("indices")
 	return getIndex(idx(ind, 0)), getIndex(idx(ind, 1)) - 1
 }
 
@@ -453,27 +364,27 @@ func expandTranslation(text string, entities gjson.Result) string {
 	runes := []rune(escapeEntityText(text))
 	var repls []replaceSlice
 
-	for _, u := range arr(get(entities, "urls")) {
-		url := str(get(u, "expanded_url"))
+	for _, u := range arr(entities.Get("urls")) {
+		url := u.Get("expanded_url").Str
 		if href := localizeExternalLink(url); href != "" {
 			a, b := indexSlice(u)
 			repls = append(repls, replaceSlice{kind: rkURL, a: a, b: b, url: href,
-				display: strOr(get(u, "display_url"), formatters.ShortLink(url))})
+				display: strOr(u.Get("display_url"), formatters.ShortLink(url))})
 		}
 	}
 
 	for _, key := range []string{"hashtags", "symbols"} {
-		for _, tag := range arr(get(entities, key)) {
+		for _, tag := range arr(entities.Get(key)) {
 			a, b := indexSlice(tag)
 			repls = append(repls, replaceSlice{kind: rkHashtag, a: a, b: b})
 		}
 	}
 
-	for _, mention := range arr(get(entities, "user_mentions")) {
-		if name := str(get(mention, "screen_name")); name != "" {
+	for _, mention := range arr(entities.Get("user_mentions")) {
+		if name := mention.Get("screen_name").Str; name != "" {
 			a, b := indexSlice(mention)
 			repls = append(repls, replaceSlice{kind: rkMention, a: a, b: b,
-				url: "/" + name, display: str(get(mention, "name"))})
+				url: "/" + name, display: mention.Get("name").Str})
 		}
 	}
 
@@ -488,13 +399,13 @@ func expandNoteTranslation(text string, entities gjson.Result) string {
 	var repls []replaceSlice
 
 	for _, e := range arr(entities) {
-		fromIdx := getIndex(get(e, "from_index"))
-		toIdx := getIndex(get(e, "to_index"))
-		r := get(e, "ref")
-		url := localizeExternalLink(strOr(get(r, "expanded_url"), str(get(r, "url"))))
+		fromIdx := getIndex(e.Get("from_index"))
+		toIdx := getIndex(e.Get("to_index"))
+		r := e.Get("ref")
+		url := localizeExternalLink(strOr(r.Get("expanded_url"), r.Get("url").Str))
 		if url != "" && fromIdx >= 0 && toIdx > fromIdx && fromIdx < len(runes) {
 			repls = append(repls, replaceSlice{kind: rkURL, a: fromIdx, b: toIdx - 1, url: url,
-				display: strOr(get(r, "display_url"), string(runes[fromIdx:min(toIdx, len(runes))]))})
+				display: strOr(r.Get("display_url"), string(runes[fromIdx:min(toIdx, len(runes))]))})
 		}
 	}
 
@@ -545,10 +456,10 @@ func ExpandGrokTranslation(text string, links []GrokLink) string {
 
 	// An expanded source URL can be a prefix of another reported URL.
 	nimSort(repls, func(a, b replaceSlice) int {
-		if c := cmpInt(a.a, b.a); c != 0 {
+		if c := cmp.Compare(a.a, b.a); c != 0 {
 			return c
 		}
-		return cmpInt(b.b, a.b)
+		return cmp.Compare(b.b, a.b)
 	})
 	var disjoint []replaceSlice
 	for _, r := range repls {
@@ -575,17 +486,12 @@ func ExtractGalleryPhoto(t *types.Tweet) types.GalleryPhoto {
 	return types.GalleryPhoto{URL: url, TweetID: itoa(t.ID)}
 }
 
-func facetSlice(f gjson.Result) (int, int) {
-	ind := get(f, "indices")
-	return getInt(idx(ind, 0)), getInt(idx(ind, 1)) - 1
-}
-
 // ExpandFxText expands FxTwitter's raw_text, which is X's full_text
 // (HTML-escaped) with its entities as facets, indexed in code points like
 // X's, so it expands the same way.
 func ExpandFxText(tweet *types.Tweet, rawText gjson.Result, replyTo string, hideTwitter, hideArticle bool) {
-	text := str(get(rawText, "text"))
-	start, end := textRange(get(rawText, "display_text_range"))
+	text := rawText.Get("text").Str
+	start, end := textRange(rawText.Get("display_text_range"))
 	hasCard := tweet.Card != nil
 
 	if replyTo != "" {
@@ -593,37 +499,25 @@ func ExpandFxText(tweet *types.Tweet, rawText gjson.Result, replyTo string, hide
 	}
 
 	var repls []replaceSlice
-	for _, f := range arr(get(rawText, "facets")) {
-		a, b := facetSlice(f)
-		switch str(get(f, "type")) {
+	for _, f := range arr(rawText.Get("facets")) {
+		a, b := extractSlice(f)
+		switch f.Get("type").Str {
 		case "url":
-			original := str(get(f, "original"))
-			url := strOr(get(f, "replacement"), original)
-			switch {
-			case hideArticle && utils.IsTwitterURL(url) && strings.Contains(url, "/article/"):
-				if a < end {
-					repls = append(repls, replaceSlice{kind: rkRemove, a: a, b: b})
-				}
-			case hideTwitter && b+1 >= end && utils.IsTwitterURL(url):
-				if a < end {
-					repls = append(repls, replaceSlice{kind: rkRemove, a: a, b: b})
-				}
-			default:
-				repls = append(repls, replaceSlice{kind: rkURL, url: url,
-					display: formatters.ShortLink(url), a: a, b: b})
-			}
+			original := f.Get("original").Str
+			url := strOr(f.Get("replacement"), original)
+			repls = appendURL(repls, url, a, b, end, hideTwitter, hideArticle)
 			if hasCard && original == tweet.Card.URL {
 				tweet.Card.URL = url
 			}
 		case "hashtag", "cashtag", "symbol":
 			repls = append(repls, replaceSlice{kind: rkHashtag, a: a, b: b})
 		case "mention":
-			name := str(get(f, "original"))
-			i := indexOf(tweet.Reply, name)
+			name := f.Get("original").Str
+			i := slices.Index(tweet.Reply, name)
 			if a >= start {
 				repls = append(repls, replaceSlice{kind: rkMention, a: a, b: b, url: "/" + name})
 				if i > -1 && name != replyTo {
-					tweet.Reply = removeAt(tweet.Reply, i)
+					tweet.Reply = slices.Delete(tweet.Reply, i, i+1)
 				}
 			} else if i == -1 && tweet.ReplyID != 0 {
 				tweet.Reply = append(tweet.Reply, name)
@@ -640,26 +534,26 @@ func ExpandFxText(tweet *types.Tweet, rawText gjson.Result, replyTo string, hide
 // ExpandFxBio expands FxTwitter's raw_description into user.Bio.
 func ExpandFxBio(user *types.User, raw gjson.Result) {
 	var repls []replaceSlice
-	for _, f := range arr(get(raw, "facets")) {
-		if str(get(f, "type")) == "url" {
-			url := strOr(get(f, "replacement"), str(get(f, "original")))
-			a, b := facetSlice(f)
+	for _, f := range arr(raw.Get("facets")) {
+		if f.Get("type").Str == "url" {
+			url := strOr(f.Get("replacement"), f.Get("original").Str)
+			a, b := extractSlice(f)
 			repls = append(repls, replaceSlice{kind: rkURL, url: url,
 				display: formatters.ShortLink(url), a: a, b: b})
 		}
 	}
-	user.Bio = expandBio(str(get(raw, "text")), repls)
+	user.Bio = expandBio(raw.Get("text").Str, repls)
 }
 
 // ExpandFxNote renders an FxTwitter community note as HTML.
 func ExpandFxNote(note gjson.Result) string {
-	text := str(get(note, "text"))
+	text := note.Get("text").Str
 	runes := []rune(escapeEntityText(text))
 	var repls []replaceSlice
-	for _, f := range arr(get(note, "facets")) {
-		a, b := facetSlice(f)
-		if str(get(f, "type")) == "url" && a >= 0 && b < len(runes) {
-			url := localizeExternalLink(strOr(get(f, "replacement"), str(get(f, "original"))))
+	for _, f := range arr(note.Get("facets")) {
+		a, b := extractSlice(f)
+		if f.Get("type").Str == "url" && a >= 0 && b < len(runes) {
+			url := localizeExternalLink(strOr(f.Get("replacement"), f.Get("original").Str))
 			display := ""
 			if a <= b {
 				display = string(runes[a : b+1])

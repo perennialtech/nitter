@@ -33,26 +33,12 @@ func toTheme(theme string) string {
 	return strings.ReplaceAll(strings.ToLower(theme), " ", "_")
 }
 
-// requestParams merges the query string with the {name} path value, the
-// subset of jester's request.params the views read.
-func requestParams(r *http.Request) url.Values {
-	params := url.Values{}
-	for k, v := range r.URL.Query() {
-		params[k] = v
-	}
-	if name := r.PathValue("name"); name != "" {
-		params.Set("name", name)
-	}
-	return params
-}
-
 type navbarData struct {
 	Title, RSS, Canonical, SettingsURL string
 	ShowNotes, ShowTrends              bool
 }
 
-func renderNavbar(cfg *config.Config, r *http.Request, rss, canonical string) template.HTML {
-	params := requestParams(r)
+func renderNavbar(cfg *config.Config, r *http.Request, params url.Values, rss, canonical string) template.HTML {
 	path := params.Get("referer")
 	if path == "" {
 		path = r.URL.Path
@@ -133,8 +119,12 @@ func RenderMain(body template.HTML, r *http.Request, cfg *config.Config, p *pref
 	if p == nil {
 		p = &prefs.Defaults
 	}
+	params := r.URL.Query()
+	if name := r.PathValue("name"); name != "" {
+		params.Set("name", name)
+	}
 	if o.TwitterLink == "" {
-		o.TwitterLink = formatters.TwitterLink(r.URL.Path, requestParams(r))
+		o.TwitterLink = formatters.TwitterLink(r.URL.Path, params)
 	}
 	bodyClass := ""
 	if p.StickyNav {
@@ -143,7 +133,7 @@ func RenderMain(body template.HTML, r *http.Request, cfg *config.Config, p *pref
 	return string(exec("main", map[string]any{
 		"Head":      RenderHead(p, cfg, r, o),
 		"BodyClass": bodyClass,
-		"Navbar":    renderNavbar(cfg, r, o.RSS, o.TwitterLink),
+		"Navbar":    renderNavbar(cfg, r, params, o.RSS, o.TwitterLink),
 		"Body":      body,
 	}))
 }

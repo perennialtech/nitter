@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,18 +41,8 @@ func recordFxMinute(reqs int) {
 	stats.Unlock()
 }
 
-// formatAPIStats lists the counts, largest first.
-func formatAPIStats() string {
-	stats.Lock()
-	defer stats.Unlock()
-	return formatAPIStatsLocked()
-}
-
 func formatAPIStatsLocked() string {
-	keys := make([]string, 0, len(stats.calls))
-	for k := range stats.calls {
-		keys = append(keys, k)
-	}
+	keys := slices.Collect(maps.Keys(stats.calls))
 	slices.SortFunc(keys, func(a, b string) int {
 		if c := cmp.Compare(stats.calls[b], stats.calls[a]); c != 0 {
 			return c
@@ -67,13 +58,6 @@ func formatAPIStatsLocked() string {
 		result += "; fx peak/min=" + strconv.Itoa(stats.fxPeakPerMinute)
 	}
 	return result
-}
-
-func resetAPIStats() {
-	stats.Lock()
-	defer stats.Unlock()
-	clear(stats.calls)
-	stats.fxPeakPerMinute = 0
 }
 
 // StartStatsLogger logs and resets the call stats every five minutes until

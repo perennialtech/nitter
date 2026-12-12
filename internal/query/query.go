@@ -46,7 +46,7 @@ func Search(params url.Values, name string) (types.Query, bool) {
 			return types.Query{}, false
 		case "from":
 			handle := strings.TrimPrefix(value, "@")
-			if (q.Kind != types.QueryTweets && q.Kind != types.QueryCommunitiesLatest) || name != "" || strings.HasPrefix(word, "-") || !IsHandle(handle) {
+			if (q.Kind != types.QueryTweets && q.Kind != types.QueryCommunitiesLatest) || name != "" || strings.HasPrefix(word, "-") || !utils.ValidHandle(handle) {
 				return types.Query{}, false
 			}
 			if !slices.Contains(q.FromUser, handle) {

@@ -5,6 +5,7 @@ package views
 import (
 	"fmt"
 	"html/template"
+	"strings"
 
 	"github.com/perennialtech/nitter/internal/flags"
 	"github.com/perennialtech/nitter/internal/prefs"
@@ -12,9 +13,10 @@ import (
 )
 
 func renderPrefs(p *prefs.Prefs, themes []string) template.HTML {
-	var out template.HTML
+	var out strings.Builder
+	add := func(h template.HTML) { out.WriteString(string(h)) }
 	for _, c := range prefs.Categories {
-		out += exec("legend", c.Name)
+		add(exec("legend", c.Name))
 		for _, pref := range c.Prefs {
 			if pref.Name == "autoTranslate" && flags.GuestAuth {
 				continue
@@ -28,19 +30,19 @@ func renderPrefs(p *prefs.Prefs, themes []string) template.HTML {
 					label = fmt.Sprintf("%s (%s instead of %s)", label,
 						formatStat(example, true, numbers), numbers.Int(example))
 				}
-				out += genCheckbox(pref.Name, label, p.Bool(pref.Name))
+				add(genCheckbox(pref.Name, label, pref.Value(p) == "on"))
 			case prefs.Input:
-				out += genInput(pref.Name, pref.Label, p.String(pref.Name), pref.Placeholder, "", true)
+				add(genInput(pref.Name, pref.Label, pref.Value(p), pref.Placeholder, "", true))
 			case prefs.Select:
 				options := pref.Options
 				if pref.Name == "theme" {
 					options = themes
 				}
-				out += genSelect(pref.Name, pref.Label, p.String(pref.Name), options)
+				add(genSelect(pref.Name, pref.Label, pref.Value(p), options))
 			}
 		}
 	}
-	return out
+	return template.HTML(out.String())
 }
 
 // RenderPreferences renders the settings page. themes are the theme

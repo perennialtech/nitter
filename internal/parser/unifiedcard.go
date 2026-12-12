@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"log"
 	"math/bits"
+	"slices"
 	"strconv"
 
 	"github.com/tidwall/gjson"
@@ -14,76 +15,12 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 )
 
-type componentType int
-
-const (
-	ctDetails componentType = iota
-	ctMedia
-	ctSwipeableMedia
-	ctButtonGroup
-	ctJobDetails
-	ctAppStoreDetails
-	ctTwitterListDetails
-	ctCommunityDetails
-	ctMediaWithDetailsHorizontal
-	ctHidden
-	ctGrokShare
-	ctUnknown
-)
-
-var componentTypes = map[string]componentType{
-	"details":                       ctDetails,
-	"media":                         ctMedia,
-	"swipeable_media":               ctSwipeableMedia,
-	"button_group":                  ctButtonGroup,
-	"job_details":                   ctJobDetails,
-	"app_store_details":             ctAppStoreDetails,
-	"twitter_list_details":          ctTwitterListDetails,
-	"community_details":             ctCommunityDetails,
-	"media_with_details_horizontal": ctMediaWithDetailsHorizontal,
-	"commerce_drop_details":         ctHidden,
-	"grok_share":                    ctGrokShare,
-}
-
-// jsonyEnum decodes an enum field like jsony with an enumHook: absent
-// values are the first variant, unknown ones are logged and mapped to def.
-func jsonyEnum[T any](r gjson.Result, values map[string]T, first, def T, name string) T {
-	if r.Type != gjson.String {
-		return first
-	}
-	if v, ok := values[r.Str]; ok {
-		return v
-	}
-	log.Printf("ERROR: Unknown enum value (%s): %s", name, r.Str)
-	return def
-}
-
-type mediaType int
-
-const (
-	mtPhoto mediaType = iota
-	mtVideo
-	mtModel3d
-)
-
-var mediaTypes = map[string]mediaType{"photo": mtPhoto, "video": mtVideo, "model3d": mtModel3d}
-
-type appType int
-
-const (
-	atAndroidApp appType = iota
-	atIPhoneApp
-	atIPadApp
-)
-
-var appTypes = map[string]appType{"android_app": atAndroidApp, "iphone_app": atIPhoneApp, "ipad_app": atIPadApp}
-
 // textVal decodes the experimental Text type: a string, or {"content": ...}.
 func textVal(r gjson.Result) string {
 	if r.Type == gjson.String {
 		return r.Str
 	}
-	return str(jfield(r, "content"))
+	return jfield(r, "content").Str
 }
 
 // table decodes an object as a Nim Table looked up by key (the last
@@ -107,7 +44,7 @@ func nimHash(key string) uint32 {
 	data := []byte(key)
 	var h1 uint32
 	n := len(data) / 4
-	for i := 0; i < n; i++ {
+	for i := range n {
 		k1 := binary.LittleEndian.Uint32(data[i*4:])
 		k1 *= c1
 		k1 = bits.RotateLeft32(k1, 15)
@@ -118,8 +55,8 @@ func nimHash(key string) uint32 {
 	}
 	var k1 uint32
 	tail := data[n*4:]
-	for i := len(tail) - 1; i >= 0; i-- {
-		k1 = k1<<8 | uint32(tail[i])
+	for _, t := range slices.Backward(tail) {
+		k1 = k1<<8 | uint32(t)
 	}
 	k1 *= c1
 	k1 = bits.RotateLeft32(k1, 15)
@@ -144,60 +81,46 @@ func nimHash(key string) uint32 {
 // wins, so JSON order isn't enough.
 func nimTableValues(r gjson.Result) []gjson.Result {
 	type slot struct {
-		used bool
-		hc   uint32
+		hash uint32 // nimHash never returns zero
 		key  string
 		val  gjson.Result
 	}
 	data := make([]slot, 32)
-	counter := 0
-	rawGet := func(key string, hc uint32) int {
+	count := 0
+	find := func(hash uint32, key string) int {
 		mask := len(data) - 1
-		h := int(hc) & mask
-		for data[h].used {
-			if data[h].hc == hc && data[h].key == key {
-				return h
-			}
-			h = (h + 1) & mask
+		i := int(hash) & mask
+		for data[i].hash != 0 && data[i].key != key {
+			i = (i + 1) & mask
 		}
-		return -1 - h
+		return i
 	}
-	enlarge := func() {
-		old := data
-		data = make([]slot, len(old)*2)
-		mask := len(data) - 1
-		for _, s := range old {
-			if !s.used {
-				continue
-			}
-			j := int(s.hc) & mask
-			for data[j].used {
-				j = (j + 1) & mask
-			}
-			data[j] = s
-		}
-	}
-
 	r.ForEach(func(k, v gjson.Result) bool {
 		key := k.String()
-		hc := nimHash(key)
-		i := rawGet(key, hc)
-		if i >= 0 {
+		hash := nimHash(key)
+		i := find(hash, key)
+		if data[i].hash != 0 {
 			data[i].val = v
 			return true
 		}
-		if len(data)*2 < counter*3 || len(data)-counter < 4 {
-			enlarge()
-			i = rawGet(key, hc)
+		if len(data)*2 < count*3 {
+			old := data
+			data = make([]slot, len(old)*2)
+			for _, s := range old {
+				if s.hash != 0 {
+					data[find(s.hash, s.key)] = s
+				}
+			}
+			i = find(hash, key)
 		}
-		data[-1-i] = slot{used: true, hc: hc, key: key, val: v}
-		counter++
+		data[i] = slot{hash, key, v}
+		count++
 		return true
 	})
 
-	var out []gjson.Result
+	out := make([]gjson.Result, 0, count)
 	for _, s := range data {
-		if s.used {
+		if s.hash != 0 {
 			out = append(out, s.val)
 		}
 	}
@@ -210,17 +133,14 @@ type unifiedCard struct {
 	appStoreData  map[string]gjson.Result
 }
 
-// Nim raises KeyError for a destination, media entity or app that isn't in
-// the card; missing ones are read as empty here.
-
 func (c *unifiedCard) parseDestination(id string, result *types.Card) {
 	urlData := jpath(c.destinations[id], "data", "urlData")
-	result.Dest = str(jfield(urlData, "vanity"))
-	result.URL = str(jfield(urlData, "url"))
+	result.Dest = jfield(urlData, "vanity").Str
+	result.URL = jfield(urlData, "url").Str
 }
 
 func (c *unifiedCard) parseDetails(data gjson.Result, result *types.Card) {
-	c.parseDestination(str(jfield(data, "destination")), result)
+	c.parseDestination(jfield(data, "destination").Str, result)
 
 	result.Text = textVal(jfield(data, "title"))
 	if result.Text == "" {
@@ -229,32 +149,35 @@ func (c *unifiedCard) parseDetails(data gjson.Result, result *types.Card) {
 }
 
 func (c *unifiedCard) parseMediaDetails(data gjson.Result, result *types.Card) {
-	c.parseDestination(str(jfield(data, "destination")), result)
+	c.parseDestination(jfield(data, "destination").Str, result)
 
 	result.Kind = types.CardSummary
-	result.Image = expImageURL(str(jfield(c.mediaEntities[str(jfield(data, "mediaId"))], "mediaUrlHttps")))
+	result.Image = expImageURL(jfield(c.mediaEntities[jfield(data, "mediaId").Str], "mediaUrlHttps").Str)
 	result.Text = textVal(jpath(data, "topicDetail", "title"))
 	result.Dest = "Topic"
 }
 
 func (c *unifiedCard) parseJobDetails(data gjson.Result, result *types.Card) {
-	c.parseDestination(str(jfield(data, "destination")), result)
+	c.parseDestination(jfield(data, "destination").Str, result)
 
 	result.Kind = types.CardJobDetails
 	result.Title = textVal(jfield(data, "title"))
-	result.Text = str(jfield(data, "shortDescriptionText"))
-	result.Dest = "@" + toUser(jfield(data, "profileUser")).Username + " · " + str(jfield(data, "location"))
+	result.Text = jfield(data, "shortDescriptionText").Str
+	result.Dest = "@" + toUser(jfield(data, "profileUser")).Username + " · " + jfield(data, "location").Str
 }
 
 func (c *unifiedCard) parseAppDetails(data gjson.Result, result *types.Card) {
-	app := idx(c.appStoreData[str(jfield(data, "appId"))], 0)
+	app := idx(c.appStoreData[jfield(data, "appId").Str], 0)
 
-	id := str(jfield(app, "id"))
-	switch jsonyEnum(jfield(app, "kind", "type"), appTypes, atAndroidApp, atAndroidApp, "AppType") {
-	case atAndroidApp:
-		result.URL = "http://play.google.com/store/apps/details?id=" + id
-	case atIPhoneApp, atIPadApp:
+	id := jfield(app, "id").Str
+	switch kind := strOr(jfield(app, "kind", "type"), "android_app"); kind {
+	case "iphone_app", "ipad_app":
 		result.URL = "https://itunes.apple.com/app/id" + id
+	default:
+		if kind != "android_app" {
+			log.Printf("ERROR: Unknown enum value (AppType): %s", kind)
+		}
+		result.URL = "http://play.google.com/store/apps/details?id=" + id
 	}
 
 	result.Text = textVal(jfield(app, "title"))
@@ -273,7 +196,7 @@ func jsonyVariants(r gjson.Result) []types.VideoVariant {
 		}
 		out = append(out, types.VideoVariant{
 			ContentType: contentType,
-			URL:         str(jfield(v, "url")),
+			URL:         jfield(v, "url").Str,
 			Bitrate:     getInt(jfield(v, "bitrate")),
 			Resolution:  getInt(jfield(v, "resolution")),
 		})
@@ -281,44 +204,47 @@ func jsonyVariants(r gjson.Result) []types.VideoVariant {
 	return out
 }
 
-func (c *unifiedCard) parseMedia(kind componentType, data gjson.Result, result *types.Card) {
-	mediaID := str(jfield(data, "id"))
-	if kind == ctSwipeableMedia {
-		mediaID = str(jfield(idx(jfield(data, "mediaList"), 0), "id"))
+func (c *unifiedCard) parseMedia(kind string, data gjson.Result, result *types.Card) {
+	mediaID := jfield(data, "id").Str
+	if kind == "swipeable_media" {
+		mediaID = jfield(idx(jfield(data, "mediaList"), 0), "id").Str
 	}
 
 	rMedia := c.mediaEntities[mediaID]
-	switch jsonyEnum(jfield(rMedia, "kind", "type"), mediaTypes, mtPhoto, mtPhoto, "MediaType") {
-	case mtPhoto:
-		result.Kind = types.CardSummaryLarge
-		result.Image = expImageURL(str(jfield(rMedia, "mediaUrlHttps")))
-	case mtVideo:
+	switch mediaType := strOr(jfield(rMedia, "kind", "type"), "photo"); mediaType {
+	case "video":
 		videoInfo := jfield(rMedia, "videoInfo")
 		result.Kind = types.CardPromoVideo
 		result.Video = &types.Video{
 			Available:    true,
-			Thumb:        expImageURL(str(jfield(rMedia, "mediaUrlHttps"))),
+			Thumb:        expImageURL(jfield(rMedia, "mediaUrlHttps").Str),
 			DurationMs:   getInt(jfield(videoInfo, "durationMillis")),
 			Variants:     jsonyVariants(jfield(videoInfo, "variants")),
 			PlaybackType: types.VideoM3u8,
 		}
-	case mtModel3d:
+	case "model3d":
 		result.Title = "Unsupported 3D model ad"
+	default:
+		if mediaType != "photo" {
+			log.Printf("ERROR: Unknown enum value (MediaType): %s", mediaType)
+		}
+		result.Kind = types.CardSummaryLarge
+		result.Image = expImageURL(jfield(rMedia, "mediaUrlHttps").Str)
 	}
 }
 
 func (c *unifiedCard) parseGrokShare(data gjson.Result, result *types.Card) {
 	result.Kind = types.CardSummaryLarge
 
-	c.parseDestination(str(jfield(data, "destination")), result)
+	c.parseDestination(jfield(data, "destination").Str, result)
 	result.Dest = "Answer by Grok"
 
 	for _, msg := range arr(jfield(data, "conversationPreview")) {
-		switch str(jfield(msg, "sender")) {
+		switch jfield(msg, "sender").Str {
 		case "USER":
-			result.Title = formatters.Shorten(str(jfield(msg, "message")), 70)
+			result.Title = formatters.Shorten(jfield(msg, "message").Str, 70)
 		case "AGENT":
-			result.Text = formatters.Shorten(str(jfield(msg, "message")), 500)
+			result.Text = formatters.Shorten(jfield(msg, "message").Str, 500)
 		}
 	}
 }
@@ -333,32 +259,34 @@ func ParseUnifiedCard(js gjson.Result) types.Card {
 	}
 
 	for _, component := range nimTableValues(jfield(js, "componentObjects")) {
-		kind := jsonyEnum(jfield(component, "kind", "type"), componentTypes, ctDetails, ctUnknown, "ComponentType")
+		kind := strOr(jfield(component, "kind", "type"), "details")
 		data := jfield(component, "data")
 		switch kind {
-		case ctDetails, ctCommunityDetails, ctTwitterListDetails:
+		case "details", "community_details", "twitter_list_details":
 			card.parseDetails(data, &result)
-		case ctAppStoreDetails:
+			if kind != "details" {
+				label := "List"
+				if kind == "community_details" {
+					label = "Community"
+				}
+				result.Dest = label + " · " + strconv.Itoa(getInt(jfield(data, "memberCount"))) + " Members"
+			}
+		case "app_store_details":
 			card.parseAppDetails(data, &result)
-		case ctMediaWithDetailsHorizontal:
+		case "media_with_details_horizontal":
 			card.parseMediaDetails(data, &result)
-		case ctMedia, ctSwipeableMedia:
+		case "media", "swipeable_media":
 			card.parseMedia(kind, data, &result)
-		case ctGrokShare:
+		case "grok_share":
 			card.parseGrokShare(data, &result)
-		case ctJobDetails:
+		case "job_details":
 			card.parseJobDetails(data, &result)
-		case ctHidden:
+		case "commerce_drop_details":
 			result.Kind = types.CardHidden
-		case ctUnknown:
+		case "button_group":
+		default:
+			log.Printf("ERROR: Unknown enum value (ComponentType): %s", kind)
 			log.Printf("ERROR: Unknown component type: %s", js.Raw)
-		}
-
-		switch kind {
-		case ctTwitterListDetails:
-			result.Dest = "List · " + strconv.Itoa(getInt(jfield(data, "memberCount"))) + " Members"
-		case ctCommunityDetails:
-			result.Dest = "Community · " + strconv.Itoa(getInt(jfield(data, "memberCount"))) + " Members"
 		}
 	}
 	return result

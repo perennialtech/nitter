@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"slices"
 
 	"github.com/tidwall/gjson"
 
@@ -13,7 +14,7 @@ func parseFxConversation(js gjson.Result, after string) *types.Conversation {
 	focal := parseFxTweet(js.Get("status"))
 	conv := &types.Conversation{
 		Tweet:   focal,
-		Replies: types.Result[types.Chain]{Beginning: after == "", Bottom: getStr(js.Get("cursor.bottom"))},
+		Replies: types.Result[types.Chain]{Beginning: after == "", Bottom: js.Get("cursor.bottom").Str},
 	}
 
 	// FxTwitter lists the ancestors out of order, so follow the reply links up.
@@ -26,9 +27,11 @@ func parseFxConversation(js gjson.Result, after string) *types.Conversation {
 	for parent := focal.ReplyID; ancestors[parent] != nil; {
 		t := ancestors[parent]
 		delete(ancestors, parent)
-		conv.Before.Content = append(types.Tweets{t}, conv.Before.Content...)
+		conv.Before.Content = append(conv.Before.Content, t)
 		parent = t.ReplyID
 	}
+
+	slices.Reverse(conv.Before.Content)
 
 	// Replies keep X's reply chains, flattened in order: a reply to the
 	// previous reply continues its chain.

@@ -3,6 +3,7 @@
 package parser
 
 import (
+	"cmp"
 	"encoding/json"
 	"math/rand"
 	"slices"
@@ -190,7 +191,7 @@ func TestBioLinksAreEscaped(t *testing.T) {
 func TestTweetLinksNeedHTTPScheme(t *testing.T) {
 	tweet := newTweet()
 	entities := pj(`{"urls":[{"url":"https://t.co/z","expanded_url":"javascript:alert(1)","indices":[3,17]}]}`)
-	expandTextEntities(tweet, entities, "hi https://t.co/z", 0, 17, "", false, false)
+	expandTextEntities(tweet, entities, legacyFields, "hi https://t.co/z", 0, 17, "", false, false)
 	if want := "hi javascript:alert(1)"; tweet.Text != want {
 		t.Errorf("got %q", tweet.Text)
 	}
@@ -322,16 +323,16 @@ func TestIDs(t *testing.T) {
 	}
 }
 
-func TestNimParseInt(t *testing.T) {
-	ok := map[string]int64{"0": 0, "+5": 5, "-5": -5, "1_000": 1000,
+func TestParseInt(t *testing.T) {
+	ok := map[string]int64{"0": 0, "+5": 5, "-5": -5, "1_000": 1000, "1__2_": 12,
 		"9223372036854775807": 9223372036854775807, "-9223372036854775808": -9223372036854775808}
 	for in, want := range ok {
-		if got, valid := nimParseInt(in); !valid || got != want {
+		if got, valid := parseInt(in); !valid || got != want {
 			t.Errorf("%q: got %d %v", in, got, valid)
 		}
 	}
-	for _, in := range []string{"", "-", "_1", "12a", " 1", "9223372036854775808"} {
-		if _, valid := nimParseInt(in); valid {
+	for _, in := range []string{"", "-", "_1", "+_1", "-_2", "12a", " 1", "9223372036854775808"} {
+		if _, valid := parseInt(in); valid {
 			t.Errorf("%q parsed", in)
 		}
 	}
@@ -344,7 +345,7 @@ func TestTextEntitiesUseCodePointOffsets(t *testing.T) {
 		"hashtags":[{"indices":[10,14]}],
 		"urls":[{"url":"https://t.co/z","expanded_url":"https://example.com/a?b=1&c=2","indices":[15,29]}]}`)
 	text := "😀 @bob hi #tag https://t.co/z"
-	expandTextEntities(tweet, entities, text, 0, 29, "", false, false)
+	expandTextEntities(tweet, entities, legacyFields, text, 0, 29, "", false, false)
 	want := `😀 <a href="/bob" title="Bob &lt;3">@bob</a> hi ` +
 		`<a href="/search?f=tweets&q=%23tag">#tag</a> ` +
 		`<a href="https://example.com/a?b=1&amp;c=2">example.com/a?b=1&amp;c=2</a>`
@@ -376,7 +377,7 @@ func TestTextEntitiesHideTrailingTwitterLinks(t *testing.T) {
 	entities := pj(`{"urls":[{"url":"https://t.co/q","expanded_url":"https://twitter.com/a/status/1","indices":[5,19]}],
 		"media":[{"url":"https://t.co/m","expanded_url":"https://twitter.com/a/status/1/photo/1","indices":[20,34]}]}`)
 	// display_text_range ends before the media link, as in real tweets.
-	expandTextEntities(tweet, entities, "look https://t.co/q https://t.co/m", 0, 19, "", true, false)
+	expandTextEntities(tweet, entities, legacyFields, "look https://t.co/q https://t.co/m", 0, 19, "", true, false)
 	if tweet.Text != "look" {
 		t.Errorf("got %q", tweet.Text)
 	}
@@ -415,14 +416,14 @@ func TestDeduplicateMovesLastIntoGap(t *testing.T) {
 
 func TestNimSortMatchesStableSort(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
-	for n := 0; n < 40; n++ {
+	for n := range 40 {
 		type item struct{ key, pos int }
 		a := make([]item, n)
 		for i := range a {
 			a[i] = item{rng.Intn(5), i}
 		}
 		b := slices.Clone(a)
-		nimSort(a, func(x, y item) int { return cmpInt(x.key, y.key) })
+		nimSort(a, func(x, y item) int { return cmp.Compare(x.key, y.key) })
 		sort.SliceStable(b, func(i, j int) bool { return b[i].key < b[j].key })
 		if !slices.Equal(a, b) {
 			t.Fatalf("n=%d: got %v, want %v", n, a, b)

@@ -22,7 +22,7 @@ type ProbeResult struct {
 
 // ProbeSession checks the single-post endpoint outside the session pool.
 func ProbeSession(ctx context.Context, s *auth.Session) (ProbeResult, error) {
-	req := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}.String(), "")
+	req := gqlReq(graphTweetResult, obj{{"rest_id", "20"}})
 	t := req.target(s.Kind)
 	headers, err := genHeaders(ctx, s, t, false)
 	if err != nil {

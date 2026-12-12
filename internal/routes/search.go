@@ -18,7 +18,7 @@ import (
 
 func multipleHandles(q string) bool {
 	handles := strings.Split(q, ",")
-	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !query.IsHandle(h) })
+	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !utils.ValidHandle(h) })
 }
 
 func (s *Server) searchRoutes() {
@@ -39,7 +39,7 @@ func (s *Server) searchRoutes() {
 		mode := c.param("f")
 		handle, mentioned := strings.CutPrefix(strings.TrimSpace(q), "@")
 		if mode == "users" || mode == "user" {
-			if query.IsHandle(handle) {
+			if utils.ValidHandle(handle) {
 				return c.redirect("/" + handle)
 			}
 			if multipleHandles(q) {
@@ -55,11 +55,11 @@ func (s *Server) searchRoutes() {
 			return c.fail(http.StatusBadRequest, "Search community posts or use from:handle with a keyword.")
 		}
 		if (mode == "" || mentioned && sq.Kind == types.QueryTweets) && c.cursor() == "" {
-			if query.IsHandle(handle) {
+			if utils.ValidHandle(handle) {
 				if mentioned {
 					return c.redirect("/" + handle)
 				}
-				if id, err := cache.UserID(ctx, handle); err == nil && id != "" && id != "suspended" {
+				if id, err := cache.UserID(ctx, handle); err == nil && id != "" {
 					return c.redirect("/" + handle)
 				}
 			} else if multipleHandles(q) {

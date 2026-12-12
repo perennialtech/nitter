@@ -165,8 +165,8 @@ func Load(path string) (*Config, error) {
 func FromFile(f File) (*Config, error) {
 	c := &Config{Preferences: f["Preferences"]}
 	for _, o := range Options {
-		if err := o.apply(c, f); err != nil {
-			return nil, err
+		if err := o.set(c, f[o.Section][o.Key]); err != nil {
+			return nil, fmt.Errorf("%s.%s: %w", o.Section, o.Key, err)
 		}
 	}
 	if !c.EnableRSS {

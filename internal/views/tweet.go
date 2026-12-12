@@ -134,11 +134,11 @@ func renderVideoAttachment(v types.Video, p *prefs.Prefs, path string, bigThumb 
 		}
 	}
 	d := videoData{V: v, Muted: p.MuteVideos, NoPreload: p.DisableVideoPreload, MP4: playbackType == types.VideoMp4}
+	size := smallWebp
 	if bigThumb {
-		d.Thumb = mediumPic(v.Thumb, p)
-	} else {
-		d.Thumb = smallPic(v.Thumb, p)
+		size = mediumWebp
 	}
+	d.Thumb = thumbnail(v.Thumb, p, size)
 	switch {
 	case !v.Available:
 		msg := "This media is unavailable"
@@ -173,7 +173,7 @@ func RenderVideo(v types.Video, p *prefs.Prefs, path string, bigThumb bool) temp
 
 func renderGifAttachment(g types.Gif, p *prefs.Prefs, path string) template.HTML {
 	d := map[string]any{
-		"G": g, "P": p, "Thumb": smallPic(g.Thumb, p), "Src": utils.MediaPicURL(g.URL, p.DirectMedia),
+		"G": g, "P": p, "Thumb": thumbnail(g.Thumb, p, smallWebp), "Src": utils.MediaPicURL(g.URL, p.DirectMedia),
 	}
 	if !p.Mp4Playback {
 		d["Disabled"] = renderVideoDisabled(types.VideoMp4, path)
@@ -368,7 +368,7 @@ func withTrParam(u, value string) string {
 	path, query, hasQuery := strings.Cut(base, "?")
 	var params []string
 	if hasQuery {
-		for _, p := range strings.Split(query, "&") {
+		for p := range strings.SplitSeq(query, "&") {
 			if p != "" && !strings.HasPrefix(p, "tr=") {
 				params = append(params, p)
 			}

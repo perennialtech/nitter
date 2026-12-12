@@ -49,23 +49,55 @@ func TestProfileRSSEndpoints(t *testing.T) {
 	}
 }
 
-func TestTemplatesRenderValidJSON(t *testing.T) {
+func TestGraphQLVariables(t *testing.T) {
 	if strings.ContainsAny(gqlFeatures, " \n") || !gjson.Valid(gqlFeatures) {
 		t.Fatalf("gqlFeatures: %s", gqlFeatures)
 	}
-	cursor := cursorParam(`a"},"x":{"`)
-	for name, vars := range map[string]string{
-		"reposts":          format(userRepostsVars, "1", cursor),
-		"articles":         format(userArticlesVars, "1", cursor),
-		"edits":            format(tweetEditHistoryVars, "1"),
-		"communityMembers": format(communityMembersVars, "1", "null"),
-		"communityHashtag": format(communityHashtagsVars, "1", cursor, "tag"),
-		"restId":           format(restIdVars, "1", cursor, "20"),
-	} {
+	addCookieSessions(t, 1)
+	const cursor = `a"},"x":{"`
+	want := []string{graphUserReposts, graphUserArticles, graphTweetEditHistory,
+		graphCommunityMembers, graphCommunityHashtags, graphListTweets}
+	var calls atomic.Int32
+	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "api.fxtwitter.com" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		op := strings.TrimPrefix(r.URL.Path, "/i/api/graphql/")
+		q := r.URL.Query()
+		vars := q.Get("variables")
 		js := gjson.Parse(vars)
 		if !gjson.Valid(vars) || len(js.Map()) == 0 || js.Get("x").Exists() {
-			t.Errorf("%s: %s", name, vars)
+			t.Errorf("%s: %s", op, vars)
 		}
+		switch op {
+		case graphCommunityMembers:
+			if q.Has("features") || js.Get("cursor").Raw != "null" {
+				t.Errorf("members: %s", r.URL)
+			}
+		case graphTweetEditHistory, graphUserReposts:
+			if js.Get("cursor").Exists() {
+				t.Errorf("unexpected cursor: %s", vars)
+			}
+		default:
+			if js.Get("cursor").Str != cursor {
+				t.Errorf("cursor did not round trip: %s", vars)
+			}
+		}
+		if i := int(calls.Add(1)) - 1; i >= len(want) || want[i] != op {
+			t.Errorf("unexpected operation %s at index %d", op, i)
+		}
+		w.Write([]byte(`{"data":{"user":{"result":{"timeline":{"timeline":{"instructions":[]}}}}}}`))
+	})
+	ctx := t.Context()
+	GraphUserTweets(ctx, "1", types.TimelineReposts, "", false)
+	GraphUserTweets(ctx, "1", types.TimelineArticles, cursor, false)
+	GraphEditHistory(ctx, "1")
+	GraphCommunityMembers(ctx, "1", "")
+	GraphCommunityHashtags(ctx, "1", "tag", cursor)
+	GraphListTweets(ctx, "1", cursor)
+	if n := int(calls.Load()); n != len(want) {
+		t.Fatalf("got %d operations, want %d", n, len(want))
 	}
 	if got := (obj{{"screen_name", `a"b`}}).String(); got != `{"screen_name":"a\"b"}` {
 		t.Errorf("user variables: %s", got)
@@ -247,6 +279,20 @@ func TestFetchTrends(t *testing.T) {
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+// formatAPIStats lists the counts, largest first.
+func formatAPIStats() string {
+	stats.Lock()
+	defer stats.Unlock()
+	return formatAPIStatsLocked()
+}
+
+func resetAPIStats() {
+	stats.Lock()
+	defer stats.Unlock()
+	clear(stats.calls)
+	stats.fxPeakPerMinute = 0
 }
 
 func TestAPIStats(t *testing.T) {

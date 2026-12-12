@@ -24,19 +24,13 @@ var trendsCacheTTL = 15 * time.Minute
 type trendsEntry struct {
 	trends  []types.Trend
 	fetched time.Time
+	ready   chan struct{}
 }
 
-// trendsCall is a refresh that concurrent requests for one woeid share.
-type trendsCall struct {
-	done   chan struct{}
-	trends []types.Trend
-}
-
-var trendsState struct {
+var trendsState = struct {
 	sync.Mutex
-	cache   map[int]trendsEntry
-	pending map[int]*trendsCall
-}
+	cache map[int]*trendsEntry
+}{cache: make(map[int]*trendsEntry)}
 
 type trendsFetcher func(ctx context.Context, woeid int) []types.Trend
 
@@ -50,7 +44,7 @@ func fetchTrendsUncached(ctx context.Context, woeid int) []types.Trend {
 		if err == nil {
 			var trends []types.Trend
 			for _, entry := range items(js.Get("trends")) {
-				if name := getStr(entry.Get("name")); name != "" {
+				if name := entry.Get("name").Str; name != "" {
 					trends = append(trends, types.Trend{Name: name, SearchQuery: name, TweetVolume: -1})
 				}
 			}
@@ -100,7 +94,7 @@ func fetchTrendsUncached(ctx context.Context, woeid int) []types.Trend {
 			return nil
 		}
 		// cached for trendsCacheTTL; don't pin the response body
-		name := strings.Clone(getStr(nameJs))
+		name := strings.Clone(nameJs.Str)
 		searchQuery := name
 		// take the already decoded query string
 		if q := t.Get("query"); q.Type == gjson.String {
@@ -123,49 +117,39 @@ func Trends(ctx context.Context, woeid, maxItems int) ([]types.Trend, error) {
 }
 
 func getTrends(ctx context.Context, woeid, maxItems int, fetch trendsFetcher) ([]types.Trend, error) {
-	capped := func(t []types.Trend) []types.Trend {
-		if maxItems >= 0 && len(t) > maxItems {
-			return t[:maxItems:maxItems]
-		}
-		return t[:len(t):len(t)]
-	}
-
 	s := &trendsState
 	s.Lock()
-	if e, ok := s.cache[woeid]; ok && time.Since(e.fetched) < trendsCacheTTL {
-		s.Unlock()
-		return capped(e.trends), nil
+	entry := s.cache[woeid]
+	if entry == nil || !entry.fetched.IsZero() && time.Since(entry.fetched) >= trendsCacheTTL {
+		previous := entry
+		entry = &trendsEntry{ready: make(chan struct{})}
+		s.cache[woeid] = entry
+		// Canceled readers can leave while the shared refresh completes.
+		go func() {
+			fresh := fetch(context.WithoutCancel(ctx), woeid)
+			if len(fresh) == 0 && previous != nil {
+				fresh = previous.trends
+			}
+			s.Lock()
+			entry.trends = fresh
+			entry.fetched = time.Now()
+			close(entry.ready)
+			s.Unlock()
+		}()
 	}
-	call, ok := s.pending[woeid]
-	if !ok {
-		call = &trendsCall{done: make(chan struct{})}
-		if s.pending == nil {
-			s.pending = map[int]*trendsCall{}
-			s.cache = map[int]trendsEntry{}
-		}
-		s.pending[woeid] = call
-		go refreshTrends(context.WithoutCancel(ctx), woeid, fetch, call)
-	}
+	pending := entry.fetched.IsZero()
 	s.Unlock()
 
-	select {
-	case <-call.done:
-		return capped(call.trends), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if pending {
+		select {
+		case <-entry.ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-}
-
-func refreshTrends(ctx context.Context, woeid int, fetch trendsFetcher, call *trendsCall) {
-	fresh := fetch(ctx, woeid)
-	s := &trendsState
-	s.Lock()
-	defer s.Unlock()
-	if len(fresh) == 0 {
-		fresh = s.cache[woeid].trends
+	n := len(entry.trends)
+	if maxItems >= 0 {
+		n = min(n, maxItems)
 	}
-	s.cache[woeid] = trendsEntry{trends: fresh, fetched: time.Now()}
-	delete(s.pending, woeid)
-	call.trends = fresh
-	close(call.done)
+	return entry.trends[:n:n], nil
 }

@@ -28,7 +28,7 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 )
 
-var testReq = gqlReq("abc123/TestOperation", `{"a":1}`, `{"t":true}`)
+var testReq = gqlReq(graphUserArticles, obj{{"a", 1}})
 
 func gzipped(t *testing.T, s string) []byte {
 	t.Helper()
@@ -80,11 +80,11 @@ func TestFetchSendsCookieRequestAndRecordsRateLimit(t *testing.T) {
 	if err != nil || !js.Get("data.ok").Bool() {
 		t.Fatalf("got %s, %v", js.Raw, err)
 	}
-	if got.Host != "x.com" || got.URL.Path != "/i/api/graphql/abc123/TestOperation" {
+	if got.Host != "x.com" || got.URL.Path != "/i/api/graphql/"+graphUserArticles {
 		t.Fatalf("requested %s%s", got.Host, got.URL.Path)
 	}
 	wantQuery := "variables=" + url.QueryEscape(`{"a":1}`) + "&features=" + url.QueryEscape(gqlFeatures) +
-		"&fieldToggles=" + url.QueryEscape(`{"t":true}`)
+		"&fieldToggles=" + url.QueryEscape(userTweetsFieldToggles)
 	if got.URL.RawQuery != wantQuery {
 		t.Fatalf("query %s\nwant  %s", got.URL.RawQuery, wantQuery)
 	}
@@ -100,7 +100,7 @@ func TestFetchSendsCookieRequestAndRecordsRateLimit(t *testing.T) {
 		if s.Pending != 0 {
 			t.Fatal("sessions must be released")
 		}
-		if rl, ok := s.APIs["abc123/TestOperation"]; ok && rl.Remaining == 40 && rl.Reset == reset {
+		if rl, ok := s.APIs[graphUserArticles]; ok && rl.Remaining == 40 && rl.Reset == reset {
 			found = true
 		}
 	}
@@ -135,6 +135,9 @@ func TestFetchFailures(t *testing.T) {
 		{"429 text", 429, "429 Too Many Requests", 0, types.ErrRateLimited, 1},
 		{"timeout", 200, "{}", 400 * time.Millisecond, types.ErrRateLimited, 1},
 		{"not JSON", 200, "hello", 0, nil, 1},
+		{"truncated JSON", 200, `{"data":`, 0, types.ErrRateLimited, 1},
+		{"malformed errors", 200, `{"errors":[{"code":89}]`, 0, types.ErrRateLimited, 1},
+		{"suspended with whitespace", 403, ` {"errors":[{"code":64}]}`, 0, types.ErrUnavailable, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -165,7 +168,7 @@ func TestExpiredTokenInvalidatesSession(t *testing.T) {
 		w.Write([]byte(`{"errors":[{"code":89,"message":"Invalid or expired token."}]}`))
 	})
 	before := sessionTotal(t)
-	if _, err := fetchRaw(context.Background(), testReq); !errors.Is(err, types.ErrRateLimited) {
+	if _, err := fetch(t.Context(), gqlReq(graphListMembers, obj{{"listId", "1"}})); !errors.Is(err, types.ErrRateLimited) {
 		t.Fatalf("got %v", err)
 	}
 	if after := sessionTotal(t); after != before-1 {
@@ -350,11 +353,11 @@ func TestOAuthHeader(t *testing.T) {
 }
 
 func TestOAuthRequestTarget(t *testing.T) {
-	tg := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}.String(), "").target(auth.OAuth)
+	tg := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}).target(auth.OAuth)
 	if !strings.HasPrefix(tg.url, "https://api.x.com/graphql/"+graphTweetResult+"?variables=") || tg.path != "/graphql/"+graphTweetResult {
 		t.Fatalf("target %+v", tg)
 	}
-	tg = restReq(restLiveStream + "key").target(auth.Cookie)
+	tg = apiReq{Endpoint: restLiveStream + "key"}.target(auth.Cookie)
 	if tg.url != "https://x.com/i/api/1.1/live_video_stream/status/key" {
 		t.Fatalf("REST target %+v", tg)
 	}
@@ -440,8 +443,8 @@ func TestCookieRequestsGetTransactionIDs(t *testing.T) {
 
 func TestGrok429CoolsDownOnlyTranslation(t *testing.T) {
 	addCookieSessions(t, 2)
-	grok := apiReq{cookie: apiURL{endpoint: "2/grok/translation.json"}}
-	s, err := auth.GetCookieSession(grok.auth())
+	grok := auth.Req{Endpoint: "2/grok/translation.json"}
+	s, err := auth.GetCookieSession(grok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +454,7 @@ func TestGrok429CoolsDownOnlyTranslation(t *testing.T) {
 	auth.Release(s)
 
 	for range 10 {
-		next, err := auth.GetCookieSession(grok.auth())
+		next, err := auth.GetCookieSession(grok)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -567,7 +570,7 @@ func TestCouldntAuthInvalidatesSession(t *testing.T) {
 		w.Write([]byte(`{"errors":[{"code":32,"message":"Could not authenticate you."}]}`))
 	})
 	before := sessionTotal(t)
-	if _, err := fetchRaw(context.Background(), testReq); !errors.Is(err, types.ErrRateLimited) {
+	if _, err := fetch(t.Context(), gqlReq(graphListMembers, obj{{"listId", "1"}})); !errors.Is(err, types.ErrRateLimited) {
 		t.Fatalf("got %v, want ErrRateLimited", err)
 	}
 	if after := sessionTotal(t); after != before-1 {
@@ -656,11 +659,11 @@ func TestUnavailableFxDoesNotUseRestrictedEndpoints(t *testing.T) {
 			}
 		}
 	}
-	_, err := GraphFollowers(ctx, "123", "")
+	_, err := Connections(ctx, "123", types.QueryFollowers, "")
 	if !errors.Is(err, types.ErrUnavailable) {
 		t.Fatalf("followers: %v", err)
 	}
-	_, err = GraphFollowing(ctx, "123", "")
+	_, err = Connections(ctx, "123", types.QueryFollowing, "")
 	if !errors.Is(err, types.ErrUnavailable) {
 		t.Fatalf("following: %v", err)
 	}

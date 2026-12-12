@@ -11,12 +11,8 @@ import (
 )
 
 func GraphStories(ctx context.Context, cursor string) (types.StoryPage, error) {
-	vars := obj{{"rest_id", "For You"}, {"limit", 25}}
-	if cursor != "" {
-		vars = vars.with("cursor", cursor)
-	}
-	u := apiURL{endpoint: graphStoryTopic, params: genParams(vars.String(), "", "{}")}
-	js, err := fetch(ctx, apiReq{cookie: u, oauth: u})
+	vars := obj{{"rest_id", "For You"}, {"limit", 25}, {"cursor", cursor}}
+	js, err := fetch(ctx, gqlReq(graphStoryTopic, vars))
 	if err != nil {
 		return types.StoryPage{}, err
 	}
@@ -32,7 +28,7 @@ func GraphStoryDetail(ctx context.Context, id string) (types.StoryDetail, error)
 		{"trendId", id}, {"includePromotedContent", false}, {"withBirdwatchNotes", false},
 		{"withVoice", false}, {"withCommunity", false},
 	}
-	js, err := fetch(ctx, gqlReq(graphAiTrend, vars.String(), ""))
+	js, err := fetch(ctx, gqlReq(graphAiTrend, vars))
 	if err != nil {
 		return types.StoryDetail{}, err
 	}

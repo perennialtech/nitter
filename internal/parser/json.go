@@ -3,7 +3,6 @@
 package parser
 
 import (
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -13,26 +12,6 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 	"github.com/perennialtech/nitter/internal/utils"
 )
-
-// The helpers below mirror packedjson's accessors: a missing key, or a key
-// looked up on something that isn't an object, yields null, and typed
-// getters return their default unless the value has exactly that JSON type.
-
-// get follows a dot-separated key path (Nim's js{"a", "b"}). None of the keys
-// used by the parser contain gjson path syntax, so they need no escaping.
-func get(r gjson.Result, path string) gjson.Result {
-	for {
-		if !r.IsObject() {
-			return gjson.Result{}
-		}
-		key, rest, more := strings.Cut(path, ".")
-		r = r.Get(key)
-		if !more {
-			return r
-		}
-		path = rest
-	}
-}
 
 // idx returns array element i, or null (Nim's js{i}).
 func idx(r gjson.Result, i int) gjson.Result {
@@ -45,14 +24,15 @@ func idx(r gjson.Result, i int) gjson.Result {
 func isNull(r gjson.Result) bool  { return r.Type == gjson.Null }
 func notNull(r gjson.Result) bool { return r.Type != gjson.Null }
 
-// sel returns the first non-null value, or the last one (Nim's select).
-func sel(rs ...gjson.Result) gjson.Result {
-	for _, r := range rs[:len(rs)-1] {
-		if notNull(r) {
-			return r
+// first tries alternate field names in order without scanning the rest
+// of a potentially large response after a match.
+func first(r gjson.Result, paths ...string) gjson.Result {
+	for _, path := range paths {
+		if v := r.Get(path); v.Type != gjson.Null {
+			return v
 		}
 	}
-	return rs[len(rs)-1]
+	return gjson.Result{}
 }
 
 // has reports whether an object has key, even with a null value (Nim's in).
@@ -78,8 +58,6 @@ func length(r gjson.Result) int {
 	return n
 }
 
-func str(r gjson.Result) string { return strOr(r, "") }
-
 func strOr(r gjson.Result, def string) string {
 	if r.Type == gjson.String {
 		return r.Str
@@ -91,7 +69,7 @@ func getInt(r gjson.Result) int { return intOr(r, 0) }
 
 // intOr returns integer JSON numbers; floats count as a different kind.
 func intOr(r gjson.Result, def int) int {
-	if r.Type != gjson.Number || strings.ContainsAny(r.Raw, ".eE") {
+	if r.Type != gjson.Number {
 		return def
 	}
 	n, err := strconv.ParseInt(r.Raw, 10, 64)
@@ -101,7 +79,7 @@ func intOr(r gjson.Result, def int) int {
 	return int(n)
 }
 
-func getBool(r gjson.Result) bool { return boolOr(r, false) }
+func getBool(r gjson.Result) bool { return r.Type == gjson.True }
 
 func boolOr(r gjson.Result, def bool) bool {
 	switch r.Type {
@@ -114,57 +92,35 @@ func boolOr(r gjson.Result, def bool) bool {
 }
 
 func typeName(r gjson.Result) string {
-	return strOr(get(r, "__typename"), str(get(r, "type")))
+	return strOr(r.Get("__typename"), r.Get("type").Str)
 }
 
 func entryID(e gjson.Result) string {
-	return strOr(get(e, "entryId"), str(get(e, "entry_id")))
+	return strOr(e.Get("entryId"), e.Get("entry_id").Str)
 }
 
 func getTweetResult(js gjson.Result, root string) gjson.Result {
-	r := get(js, root)
-	return sel(
-		get(r, "content.tweet_results.result"),
-		get(r, "itemContent.tweet_results.result"),
-		get(r, "content.tweetResult.result"),
+	r := js.Get(root)
+	return first(r,
+		"content.tweet_results.result",
+		"itemContent.tweet_results.result",
+		"content.tweetResult.result",
 	)
 }
 
-// nimParseInt behaves like Nim's strutils.parseBiggestInt: an optional sign,
-// digits with ignored underscores after them, and nothing else.
-func nimParseInt(s string) (int64, bool) {
-	i := 0
-	neg := false
-	if i < len(s) && (s[i] == '+' || s[i] == '-') {
-		neg = s[i] == '-'
-		i++
-	}
-	if i >= len(s) || s[i] < '0' || s[i] > '9' {
-		return 0, false
-	}
-	// Accumulate negatively like Nim so math.MinInt64 parses.
-	var b int64
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		c := int64(s[i] - '0')
-		if b < (math.MinInt64+c)/10 {
+// IDs may contain separators after any digit, including the last one.
+func parseInt(s string) (int64, bool) {
+	if strings.Contains(s, "_") {
+		if strings.HasPrefix(s, "_") || strings.HasPrefix(s, "+_") || strings.HasPrefix(s, "-_") {
 			return 0, false
 		}
-		b = b*10 - c
-		i++
-		for i < len(s) && s[i] == '_' {
-			i++
-		}
+		s = strings.ReplaceAll(s, "_", "")
 	}
-	if i != len(s) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
 		return 0, false
 	}
-	if !neg {
-		if b == math.MinInt64 {
-			return 0, false
-		}
-		b = -b
-	}
-	return b, true
+	return n, true
 }
 
 // ParseID returns the number after the last '-' of an entry ID such as
@@ -173,7 +129,7 @@ func ParseID(id string) int64 {
 	if start := strings.LastIndexByte(id, '-'); start >= 0 {
 		id = id[start+1:]
 	}
-	n, _ := nimParseInt(id)
+	n, _ := parseInt(id)
 	return n
 }
 
@@ -188,11 +144,9 @@ func GetID(js gjson.Result) int64 {
 	return 0
 }
 
-// parseTimeLayout parses s only if it has the expected length, like Nim's
-// parseTime template. Nim raises on a malformed value of the right length;
-// that is returned as an unset time here.
-func parseTimeLayout(s, layout string, n int) time.Time {
-	if len(s) != n {
+// Only accept fixed-width dates, without fractional seconds.
+func parseTimeLayout(s, layout string) time.Time {
+	if len(s) != len(layout) {
 		return time.Time{}
 	}
 	t, err := time.Parse(layout, s)
@@ -207,13 +161,12 @@ const (
 	twitterLayout = "Mon Jan 02 15:04:05 +0000 2006"
 )
 
-func parseIsoDate(s string) time.Time     { return parseTimeLayout(s, isoLayout, 20) }
-func parseTwitterDate(s string) time.Time { return parseTimeLayout(s, twitterLayout, 30) }
+func parseTwitterDate(s string) time.Time { return parseTimeLayout(s, twitterLayout) }
 
-func getDateTime(js gjson.Result) time.Time { return parseIsoDate(str(js)) }
+func getDateTime(js gjson.Result) time.Time { return parseTimeLayout(js.Str, isoLayout) }
 
 // GetTime parses Twitter's "Wed Dec 19 20:20:32 +0000 2007" dates.
-func GetTime(js gjson.Result) time.Time { return parseTwitterDate(str(js)) }
+func GetTime(js gjson.Result) time.Time { return parseTwitterDate(js.Str) }
 
 func fromUnixMs(ms int64) time.Time { return time.Unix(ms/1000, 0).UTC() }
 
@@ -225,16 +178,8 @@ func getTimeFromMs(js gjson.Result) time.Time {
 	return fromUnixMs(int64(ms))
 }
 
-func getTimeFromMsStr(js gjson.Result) time.Time {
-	ms, ok := nimParseInt(strOr(js, "0"))
-	if !ok || ms == 0 {
-		return time.Time{}
-	}
-	return fromUnixMs(ms)
-}
-
 func getStrVal(js gjson.Result, def string) string {
-	return strOr(get(js, "string_value"), def)
+	return strOr(js.Get("string_value"), def)
 }
 
 // imageStr strips the scheme and then the pbs.twimg.com host.
@@ -251,18 +196,18 @@ func expImageURL(s string) string {
 	return strings.TrimPrefix(s, utils.HTTPS)
 }
 
-func getImageStr(js gjson.Result) string { return imageStr(str(js)) }
+func getImageStr(js gjson.Result) string { return imageStr(js.Str) }
 
-func getImageVal(js gjson.Result) string { return getImageStr(get(js, "image_value.url")) }
+func getImageVal(js gjson.Result) string { return getImageStr(js.Get("image_value.url")) }
 
 func getExpandedURL(js gjson.Result, fallback string) string {
-	return strOr(get(js, "expanded_url"), strOr(get(js, "url"), fallback))
+	return strOr(js.Get("expanded_url"), strOr(js.Get("url"), fallback))
 }
 
 func getCardURL(js gjson.Result, kind types.CardKind) string {
-	result := getStrVal(get(js, "website_url"), "")
+	result := getStrVal(js.Get("website_url"), "")
 	if kind == types.CardPromoVideoConvo {
-		result = getStrVal(get(js, "thank_you_url"), result)
+		result = getStrVal(js.Get("thank_you_url"), result)
 	}
 	if strings.HasPrefix(result, "card://") {
 		result = ""
@@ -271,38 +216,38 @@ func getCardURL(js gjson.Result, kind types.CardKind) string {
 }
 
 func getCardDomain(js gjson.Result, kind types.CardKind) string {
-	result := getStrVal(get(js, "vanity_url"), str(get(js, "domain")))
+	result := getStrVal(js.Get("vanity_url"), js.Get("domain").Str)
 	if kind == types.CardPromoVideoConvo {
-		result = getStrVal(get(js, "thank_you_vanity_url"), result)
+		result = getStrVal(js.Get("thank_you_vanity_url"), result)
 	}
 	return result
 }
 
 func getCardTitle(js gjson.Result, kind types.CardKind) string {
-	result := getStrVal(get(js, "title"), "")
+	result := getStrVal(js.Get("title"), "")
 	switch kind {
 	case types.CardPromoVideoConvo:
-		result = getStrVal(get(js, "thank_you_text"), result)
+		result = getStrVal(js.Get("thank_you_text"), result)
 	case types.CardLiveEvent:
-		result = getStrVal(get(js, "event_category"), "")
+		result = getStrVal(js.Get("event_category"), "")
 	case types.CardVideoDirectMessage, types.CardImageDirectMessage:
-		result = getStrVal(get(js, "cta1"), "")
+		result = getStrVal(js.Get("cta1"), "")
 	}
 	return result
 }
 
 func getBanner(js gjson.Result) string {
-	if url := getImageStr(get(js, "profile_banner_url")); url != "" {
+	if url := getImageStr(js.Get("profile_banner_url")); url != "" {
 		return url + "/1500x500"
 	}
-	if color := str(get(js, "profile_link_color")); color != "" {
+	if color := js.Get("profile_link_color").Str; color != "" {
 		return "#" + color
 	}
 	// use primary color from profile picture color histogram
-	if p := get(js, "profile_image_extensions.mediaColor.r.ok.palette"); notNull(p) && length(p) > 0 {
-		pal := get(idx(p, 0), "rgb")
-		return "#" + nimToHex(getInt(get(pal, "red"))) +
-			nimToHex(getInt(get(pal, "green"))) + nimToHex(getInt(get(pal, "blue")))
+	if p := js.Get("profile_image_extensions.mediaColor.r.ok.palette"); notNull(p) && length(p) > 0 {
+		pal := idx(p, 0).Get("rgb")
+		return "#" + nimToHex(getInt(pal.Get("red"))) +
+			nimToHex(getInt(pal.Get("green"))) + nimToHex(getInt(pal.Get("blue")))
 	}
 	return ""
 }
@@ -314,7 +259,7 @@ func nimToHex(x int) string {
 }
 
 func getTombstone(js gjson.Result) string {
-	return strings.TrimSuffix(str(get(js, "text")), " Learn more")
+	return strings.TrimSuffix(js.Get("text").Str, " Learn more")
 }
 
 // GetMp4Resolution parses the height out of a URL like
@@ -334,7 +279,7 @@ func GetMp4Resolution(url string) int {
 		// Nim raises a range defect here; there's no resolution either way.
 		return 0
 	}
-	n, ok := nimParseInt(url[resIdx : resIdx+end])
+	n, ok := parseInt(url[resIdx : resIdx+end])
 	if !ok {
 		return 0
 	}
@@ -347,7 +292,8 @@ func nimNormalize(s string) string {
 	if s == "" {
 		return s
 	}
-	b := []byte{s[0]}
+	b := make([]byte, 1, len(s))
+	b[0] = s[0]
 	for i := 1; i < len(s); i++ {
 		c := s[i]
 		if c == '_' {
@@ -362,6 +308,11 @@ func nimNormalize(s string) string {
 }
 
 func parseEnum[T ~string](s string, values []T, def T) T {
+	for _, v := range values {
+		if string(v) == s {
+			return v
+		}
+	}
 	n := nimNormalize(s)
 	for _, v := range values {
 		if nimNormalize(string(v)) == n {
@@ -403,47 +354,27 @@ type nimURI struct {
 
 func parseNimURI(uri string) nimURI {
 	var u nimURI
-	i := 0
-	doubleSlash := len(uri) > 1 && uri[0] == '/' && uri[1] == '/'
-	if i < len(uri) && uri[i] == '/' && !doubleSlash {
-		u.parsePath(uri, i)
-		return u
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		uri = uri[:i]
 	}
+	i := 0
 	for i < len(uri) && isSchemeChar(uri[i]) {
 		i++
 	}
-	u.scheme = uri[:i]
-	if (i >= len(uri) || uri[i] != ':') && !doubleSlash {
-		u.scheme = ""
-		u.parsePath(uri, 0)
-		return u
+	if i < len(uri) && uri[i] == ':' {
+		u.scheme, uri = uri[:i], uri[i+1:]
 	}
-	if !doubleSlash {
-		i++
+	if authority, ok := strings.CutPrefix(uri, "//"); ok {
+		host, _, _ := strings.Cut(authority, "/")
+		u.hostname = authorityHost(host)
+		uri = authority[len(host):]
 	}
-	if i+1 < len(uri) && uri[i] == '/' && uri[i+1] == '/' {
-		i += 2
-		end := i
-		for end < len(uri) && uri[end] != '/' && uri[end] != '?' && uri[end] != '#' {
-			end++
-		}
-		u.hostname = authorityHost(uri[i:end])
-		i = end
-	}
-	u.parsePath(uri, i)
-	return u
-}
-
-func (u *nimURI) parsePath(uri string, i int) {
-	end := i
-	for end < len(uri) && uri[end] != '?' && uri[end] != '#' {
-		end++
-	}
-	u.path = uri[i:end]
 	if strings.EqualFold(u.scheme, "mailto") {
-		u.hostname = authorityHost(u.path)
-		u.path = ""
+		u.hostname = authorityHost(uri)
+	} else {
+		u.path = uri
 	}
+	return u
 }
 
 func isSchemeChar(c byte) bool {
@@ -453,6 +384,9 @@ func isSchemeChar(c byte) bool {
 
 // authorityHost follows Nim's parseAuthority to find the hostname.
 func authorityHost(authority string) string {
+	if !strings.ContainsAny(authority, "@:[]") {
+		return authority
+	}
 	var host []byte
 	inPort, inIPv6 := false, false
 	for i := 0; i < len(authority); i++ {

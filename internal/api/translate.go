@@ -49,7 +49,8 @@ type grokTranslation struct {
 // parseGrokTranslation joins the streamed chunks of a Grok translation.
 func parseGrokTranslation(body string) grokTranslation {
 	var g grokTranslation
-	for _, line := range strings.Split(body, "\n") {
+	var text strings.Builder
+	for line := range strings.SplitSeq(body, "\n") {
 		l := strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(l, "data:"); ok {
 			l = strings.TrimSpace(rest)
@@ -58,18 +59,19 @@ func parseGrokTranslation(body string) grokTranslation {
 			continue
 		}
 		res := gjson.Get(l, "result")
-		g.text += getStr(res.Get("text"))
+		text.WriteString(res.Get("text").Str)
 		if g.lang == "" {
-			g.lang = getStr(res.Get("source_language"))
+			g.lang = res.Get("source_language").Str
 		}
 		for _, e := range items(res.Get("rich_text_entities")) {
 			r := e.Get("ref")
 			g.links = append(g.links, parser.GrokLink{
-				URL:      getStr(r.Get("url")),
-				Expanded: getStrOr(r.Get("expandedUrl"), getStr(r.Get("expanded_url"))),
+				URL:      r.Get("url").Str,
+				Expanded: getStrOr(r.Get("expandedUrl"), r.Get("expanded_url").Str),
 			})
 		}
 	}
+	g.text = text.String()
 	return g
 }
 
@@ -242,25 +244,22 @@ func translateUncached(ctx context.Context, id, key string, note bool, post tran
 	if note {
 		contentType = "COMMUNITY_NOTE"
 	}
-	ok := false
 	body, err := post(ctx, id, flags.OnDemandTranslationLang, contentType)
 	if err != nil {
 		log.Printf("[translation] on-demand translation failed for %s: %v", id, err)
 	} else {
 		parsed := parseGrokTranslation(body)
-		ok = parsed.text != ""
-		if ok {
+		if parsed.text != "" {
 			cacheOnDemand(key, parser.ExpandGrokTranslation(parsed.text, parsed.links), parsed.lang)
-		} else if body != "" {
+			return true
+		}
+		if body != "" {
 			log.Printf("[translation] no translated text in grok response for %s: %s", id, body[:min(len(body), 300)])
 		}
 	}
-	if !ok {
-		// Cache failures briefly too, to avoid repeated public requests to an
-		// unavailable or rate-limited upstream endpoint.
-		cacheOnDemand(key, "", "")
-	}
-	return ok
+	// Back off briefly on failures, including rate limits.
+	cacheOnDemand(key, "", "")
+	return false
 }
 
 // TranslateOnDemand asks Grok to translate the post id, or the community

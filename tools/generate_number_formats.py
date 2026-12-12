@@ -21,6 +21,7 @@ CHECKSUMS = {
 DESTINATION = pathlib.Path(__file__).resolve().parents[1] / "internal" / "prefs"
 SYMBOLS = "symbols-numberSystem-"
 DECIMALS = "decimalFormats-numberSystem-"
+INVISIBLE = {code: f"\\u{code:04x}" for code in (0xA0, 0x61C, 0x200E, 0x200F, 0x202F)}
 
 
 def open_cldr(package):
@@ -33,9 +34,7 @@ def open_cldr(package):
 
 
 def quote(text):
-    return json.dumps(text, ensure_ascii=False).translate(
-        {code: f"\\u{code:04x}" for code in (0xA0, 0x61C, 0x200E, 0x200F, 0x202F)}
-    )
+    return json.dumps(text, ensure_ascii=False).translate(INVISIBLE)
 
 
 def formats_by_locale(archive, systems):

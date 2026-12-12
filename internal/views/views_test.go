@@ -16,6 +16,7 @@ import (
 
 	"github.com/perennialtech/nitter/internal/config"
 	"github.com/perennialtech/nitter/internal/flags"
+	"github.com/perennialtech/nitter/internal/formatters"
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/types"
 	"github.com/perennialtech/nitter/internal/utils"
@@ -928,10 +929,10 @@ func TestHelpers(t *testing.T) {
 	if got := withTrParam("/a?tr=1&x=2#m", "0"); got != "/a?x=2&tr=0#m" {
 		t.Errorf("withTrParam = %q", got)
 	}
-	if got := encodeURLNoPlus("a b+c:"); got != "a%20b%2Bc%3A" {
+	if got := utils.PercentEncode("a b+c:"); got != "a%20b%2Bc%3A" {
 		t.Errorf("encodeURLNoPlus = %q", got)
 	}
-	if got := xmlEscape(`<a href="x">'&`); got != "&lt;a href=&quot;x&quot;&gt;&apos;&amp;" {
+	if got := formatters.EscapeXML(`<a href="x">'&`); got != "&lt;a href=&quot;x&quot;&gt;&apos;&amp;" {
 		t.Errorf("xmlEscape = %q", got)
 	}
 }

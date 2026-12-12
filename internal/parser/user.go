@@ -58,18 +58,18 @@ func jpath(r gjson.Result, names ...string) gjson.Result {
 
 // expVerifiedType is graphuser's enumHook: unknown values are None.
 func expVerifiedType(r gjson.Result) types.VerifiedType {
-	return parseEnum(str(r), verifiedTypes, types.VerifiedNone)
+	return parseEnum(r.Str, verifiedTypes, types.VerifiedNone)
 }
 
 // expandUserEntitiesExp is the experimental user parser's expandUserEntities.
 func expandUserEntitiesExp(user *types.User, ent gjson.Result) {
 	if urls := arr(jpath(ent, "url", "urls")); len(urls) > 0 {
-		user.Website = str(jfield(urls[0], "expandedUrl"))
+		user.Website = jfield(urls[0], "expandedUrl").Str
 	}
 
 	var repls []replaceSlice
 	for _, u := range arr(jpath(ent, "description", "urls")) {
-		link := str(jfield(u, "expandedUrl"))
+		link := jfield(u, "expandedUrl").Str
 		ind := jfield(u, "indices")
 		repls = append(repls, replaceSlice{kind: rkURL, url: link, display: formatters.ShortLink(link),
 			a: getInt(idx(ind, 0)), b: getInt(idx(ind, 1)) - 1})
@@ -79,11 +79,11 @@ func expandUserEntitiesExp(user *types.User, ent gjson.Result) {
 }
 
 func expBanner(raw gjson.Result) string {
-	if url := str(jfield(raw, "profileBannerUrl")); url != "" {
+	if url := jfield(raw, "profileBannerUrl").Str; url != "" {
 		return url + "/1500x500"
 	}
 
-	if color := str(jfield(raw, "profileLinkColor")); color != "" {
+	if color := jfield(raw, "profileLinkColor").Str; color != "" {
 		return "#" + color
 	}
 
@@ -100,11 +100,11 @@ func expBanner(raw gjson.Result) string {
 // toUser decodes a legacy user object (the experimental RawUser).
 func toUser(raw gjson.Result) types.User {
 	result := types.User{
-		ID:           str(jfield(raw, "idStr")),
-		Username:     str(jfield(raw, "screenName")),
-		Fullname:     str(jfield(raw, "name")),
-		Location:     str(jfield(raw, "location")),
-		Bio:          str(jfield(raw, "description")),
+		ID:           jfield(raw, "idStr").Str,
+		Username:     jfield(raw, "screenName").Str,
+		Fullname:     jfield(raw, "name").Str,
+		Location:     jfield(raw, "location").Str,
+		Bio:          jfield(raw, "description").Str,
 		Following:    getInt(jfield(raw, "friendsCount")),
 		Followers:    getInt(jfield(raw, "followersCount")),
 		Tweets:       getInt(jfield(raw, "statusesCount")),
@@ -113,15 +113,15 @@ func toUser(raw gjson.Result) types.User {
 		VerifiedType: expVerifiedType(jfield(raw, "verifiedType")),
 		Protected:    getBool(jfield(raw, "protected")),
 		Banner:       expBanner(raw),
-		UserPic:      strings.ReplaceAll(expImageURL(str(jfield(raw, "profileImageUrlHttps"))), "_normal", ""),
+		UserPic:      strings.ReplaceAll(expImageURL(jfield(raw, "profileImageUrlHttps").Str), "_normal", ""),
 	}
 
-	if createdAt := str(jfield(raw, "createdAt")); createdAt != "" {
+	if createdAt := jfield(raw, "createdAt").Str; createdAt != "" {
 		result.JoinDate = parseTwitterDate(createdAt)
 	}
 
 	if pinned := arr(jfield(raw, "pinnedTweetIdsStr")); len(pinned) > 0 {
-		result.PinnedTweet, _ = nimParseInt(str(pinned[0]))
+		result.PinnedTweet, _ = parseInt(pinned[0].Str)
 	}
 
 	expandUserEntitiesExp(&result, jfield(raw, "entities"))
@@ -138,15 +138,15 @@ func parseUserResult(userResult gjson.Result) types.User {
 	}
 
 	core := jfield(userResult, "core")
-	if result.Username == "" && str(jfield(core, "screenName")) != "" {
+	if result.Username == "" && jfield(core, "screenName").Str != "" {
 		// Modern UserByRestId/UserByScreenName shape: `legacy` is empty and the data
 		// lives in typed sub-objects (core/relationship_counts/tweet_counts/etc.).
-		result.ID = str(jfield(userResult, "restId"))
-		result.Username = str(jfield(core, "screenName"))
-		result.Fullname = str(jfield(core, "name"))
-		result.UserPic = strings.ReplaceAll(str(jpath(userResult, "avatar", "imageUrl")), "_normal", "")
+		result.ID = jfield(userResult, "restId").Str
+		result.Username = jfield(core, "screenName").Str
+		result.Fullname = jfield(core, "name").Str
+		result.UserPic = strings.ReplaceAll(jpath(userResult, "avatar", "imageUrl").Str, "_normal", "")
 
-		if banner := str(jpath(userResult, "banner", "imageUrl")); banner != "" {
+		if banner := jpath(userResult, "banner", "imageUrl").Str; banner != "" {
 			result.Banner = banner + "/1500x500"
 		}
 
@@ -155,10 +155,10 @@ func parseUserResult(userResult gjson.Result) types.User {
 		}
 
 		if location := jfield(userResult, "location"); notNull(location) {
-			result.Location = str(jfield(location, "location"))
+			result.Location = jfield(location, "location").Str
 		}
 
-		if createdAt := str(jfield(core, "createdAt")); createdAt != "" {
+		if createdAt := jfield(core, "createdAt").Str; createdAt != "" {
 			result.JoinDate = parseTwitterDate(createdAt)
 		} else if ms := jfield(core, "createdAtMs"); notNull(ms) {
 			result.JoinDate = getTimeFromMs(ms)
@@ -188,13 +188,13 @@ func parseUserResult(userResult gjson.Result) types.User {
 		}
 
 		if bio := jfield(userResult, "profileBio"); notNull(bio) {
-			result.Bio = str(jfield(bio, "description"))
+			result.Bio = jfield(bio, "description").Str
 			expandUserEntitiesExp(&result, jfield(bio, "entities"))
 		}
 	}
 
 	// "Parody", "Commentary" or "Fan"; "None" (or missing) when not flagged
-	if label := str(jfield(userResult, "parodyCommentaryFanLabel")); label != "" && strings.ToLower(label) != "none" {
+	if label := jfield(userResult, "parodyCommentaryFanLabel").Str; label != "" && strings.ToLower(label) != "none" {
 		result.ParodyLabel = label
 	}
 	return result
@@ -214,8 +214,8 @@ func ParseGraphUser(js gjson.Result) types.User {
 		userResult = jfield(u, "result")
 	}
 
-	if str(jfield(userResult, "unavailableReason")) == "Suspended" ||
-		str(jfield(userResult, "reason")) == "Suspended" {
+	if jfield(userResult, "unavailableReason").Str == "Suspended" ||
+		jfield(userResult, "reason").Str == "Suspended" {
 		u := emptyUser()
 		u.Suspended = true
 		return u
@@ -228,7 +228,7 @@ func ParseGraphUser(js gjson.Result) types.User {
 // followers timeline.
 func parseUserTimeline(result *types.Result[types.User], instructions gjson.Result) {
 	for _, instruction := range arr(instructions) {
-		if str(jfield(instruction, "kind", "type")) != "TimelineAddEntries" {
+		if jfield(instruction, "kind", "type").Str != "TimelineAddEntries" {
 			continue
 		}
 		for _, entry := range arr(jfield(instruction, "entries")) {
@@ -236,14 +236,14 @@ func parseUserTimeline(result *types.Result[types.User], instructions gjson.Resu
 			entryType := jfield(content, "entryType")
 			// A missing discriminator decodes as the first variant.
 			switch {
-			case isNull(entryType) || str(entryType) == "TimelineTimelineItem":
+			case isNull(entryType) || entryType.Str == "TimelineTimelineItem":
 				userResult := jpath(content, "itemContent", "userResults", "result")
-				if str(jfield(userResult, "restId")) != "" {
+				if jfield(userResult, "restId").Str != "" {
 					result.Content = append(result.Content, parseUserResult(userResult))
 				}
-			case str(entryType) == "TimelineTimelineCursor":
-				if str(jfield(content, "cursorType")) == "Bottom" {
-					result.Bottom = str(jfield(content, "value"))
+			case entryType.Str == "TimelineTimelineCursor":
+				if jfield(content, "cursorType").Str == "Bottom" {
+					result.Bottom = jfield(content, "value").Str
 				}
 			}
 		}
