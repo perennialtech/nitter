@@ -155,15 +155,10 @@ func RenderBirdwatchSingleNote(tweet *types.Tweet, note types.BirdwatchNote, p *
 }
 
 // RenderCommunityNotesTimeline renders the community notes timeline.
-// activeTab is "helpful" or "new".
-func RenderCommunityNotesTimeline(tl types.Timeline, p *prefs.Prefs, path, activeTab string) template.HTML {
+func RenderCommunityNotesTimeline(tl types.Timeline, p *prefs.Prefs, path string) template.HTML {
 	return exec("birdwatchContainer", map[string]any{
 		"Parts": []template.HTML{
-			exec("timelineHeader", "Community Notes"),
-			exec("tabs", map[string]any{"Class": "tab", "Tabs": []tab{
-				{activeTab0(activeTab, "helpful"), "/i/communitynotes", "Rated Helpful"},
-				{activeTab0(activeTab, "new"), "/i/communitynotes/new", "New"},
-			}}),
+			exec("timelineHeader", "Community notes rated helpful"),
 			RenderTimelineTweets(tl, p, path, nil),
 		},
 	})

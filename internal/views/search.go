@@ -84,7 +84,6 @@ func RenderSearchTabs(q types.Query) template.HTML {
 	main := []tab{
 		{activeTab(isTweet), link(types.QueryTweets, ""), "Tweets"},
 		{tabClass(q, types.QueryUsers), link(types.QueryUsers, ""), "Users"},
-		{tabClass(q, types.QueryLists), link(types.QueryLists, ""), "Lists"},
 	}
 	if !flags.GuestAuth {
 		main = append(main, tab{activeTab(isCommunity), link(types.QueryCommunitySearch, ""), "Communities"})
@@ -179,8 +178,11 @@ func RenderTweetSearch(results types.Timeline, p *prefs.Prefs, path string, pinn
 	}
 	blankSearch := !query.HasSearchInput(q) && len(results.Content) == 0 &&
 		(q.Kind == types.QueryTweets || q.Kind == types.QueryTop ||
-			q.Kind == types.QueryUsers || q.Kind == types.QueryLists ||
+			q.Kind == types.QueryUsers ||
 			(q.Kind == types.QueryMedia && len(q.FromUser) == 0))
+	if results.CommunityOnly && results.Beginning {
+		parts = append(parts, exec("timelineHeader", "Showing posts from communities only."))
+	}
 	if !blankSearch {
 		parts = append(parts, RenderTimelineTweets(results, p, path, pinned))
 	}
@@ -199,18 +201,6 @@ func RenderUserSearch(results types.UsersTimeline, p *prefs.Prefs) template.HTML
 	}
 	if query.HasSearchInput(results.Query) || len(results.Content) > 0 {
 		parts = append(parts, RenderTimelineUsers(results, p, ""))
-	}
-	return exec("container", map[string]any{"Class": "timeline-container", "Parts": parts})
-}
-
-// RenderListSearch renders list search results.
-func RenderListSearch(results types.Result[types.ListSearchResult], p *prefs.Prefs, path string) template.HTML {
-	parts := []template.HTML{
-		exec("timelineHeader", renderSearchForm("lists", "Enter search...", results.Query.Text)),
-		RenderSearchTabs(results.Query),
-	}
-	if query.HasSearchInput(results.Query) || len(results.Content) > 0 {
-		parts = append(parts, RenderTimelineLists(results, p, path))
 	}
 	return exec("container", map[string]any{"Class": "timeline-container", "Parts": parts})
 }

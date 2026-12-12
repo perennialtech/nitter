@@ -160,9 +160,14 @@ func parseUserResult(userResult gjson.Result) types.User {
 
 		if createdAt := str(jfield(core, "createdAt")); createdAt != "" {
 			result.JoinDate = parseTwitterDate(createdAt)
+		} else if ms := jfield(core, "createdAtMs"); notNull(ms) {
+			result.JoinDate = getTimeFromMs(ms)
 		}
 
 		if v := jfield(userResult, "verification"); notNull(v) {
+			if getBool(jfield(v, "isBlueVerified")) {
+				result.VerifiedType = types.VerifiedBlue
+			}
 			if vt := expVerifiedType(jfield(v, "verifiedType")); vt != types.VerifiedNone {
 				result.VerifiedType = vt
 			}
@@ -203,7 +208,7 @@ func ParseGraphUser(js gjson.Result) types.User {
 
 	data := jfield(js, "data")
 	var userResult gjson.Result
-	if ur := jfield(data, "userResult"); notNull(ur) {
+	if ur := jfield(data, "userResult", "user_result_by_screen_name"); notNull(ur) {
 		userResult = jfield(ur, "result")
 	} else if u := jfield(data, "user"); notNull(u) {
 		userResult = jfield(u, "result")

@@ -6,21 +6,12 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/tidwall/gjson"
-
-	"github.com/perennialtech/nitter/internal/api"
-	"github.com/perennialtech/nitter/internal/auth"
 	"github.com/perennialtech/nitter/internal/config"
 	"github.com/perennialtech/nitter/internal/types"
 )
@@ -73,35 +64,21 @@ func TestZeroTTLIsNotCached(t *testing.T) {
 
 func TestUserTweetsCache(t *testing.T) {
 	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	orig := fetchUserTweets
+	t.Cleanup(func() { fetchUserTweets = orig })
+	fetchUserTweets = func(_ context.Context, id string, kind types.TimelineKind, cursor string, rss bool) (types.Profile, error) {
 		calls.Add(1)
-		vars := gjson.Parse(r.URL.Query().Get("variables"))
-		switch vars.Get("cursor").String() {
+		tl := types.Timeline{Beginning: cursor == ""}
+		switch cursor {
 		case "empty":
-			fmt.Fprint(w, `{"data":{"user":{"result":{"timeline":{"timeline":{"instructions":[]}}}}}}`)
 		case "invalid":
-			fmt.Fprint(w, `{"data":{"user":{"result":{}}}}`)
+			return types.Profile{}, types.ErrUnavailable
 		default:
-			operation := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
-			bottom := vars.Get("userId").String() + "/" + operation + "/" + vars.Get("cursor").String()
-			fmt.Fprintf(w, `{"data":{"user":{"result":{"timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[{"entryId":"cursor-bottom-1","content":{"value":%q}}]}]}}}}}}`, bottom)
+			tl.Bottom = fmt.Sprintf("%s/%d/%t/%s", id, kind, rss, cursor)
 		}
-	}))
-	t.Cleanup(upstream.Close)
-
-	cfg := &config.Config{APIProxy: upstream.URL, DisableTid: true, MaxRetries: 1, CacheMaxMB: 1}
-	path := filepath.Join(t.TempDir(), "sessions.jsonl")
-	if err := os.WriteFile(path, []byte(`{"kind":"cookie","auth_token":"fixture","ct0":"fixture"}`), 0o600); err != nil {
-		t.Fatal(err)
+		return types.Profile{Tweets: tl}, nil
 	}
-	if err := auth.Init(cfg, path); err != nil {
-		t.Fatal(err)
-	}
-	if err := api.Init(cfg, ""); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { api.Init(&config.Config{}, "") })
-
+	cfg := &config.Config{CacheMaxMB: 1}
 	for _, enabled := range []bool{false, true} {
 		if enabled {
 			cfg.UserTweetsCacheTime = 5
@@ -113,20 +90,22 @@ func TestUserTweetsCache(t *testing.T) {
 		for _, tc := range []struct {
 			id, cursor string
 			kind       types.TimelineKind
+			rss        bool
 			bottom     string
 		}{
-			{"123", "", types.TimelineTweets, "123/UserOriginalsTimeline/"},
-			{"456", "", types.TimelineTweets, "456/UserOriginalsTimeline/"},
-			{"123", "other+/_=", types.TimelineTweets, "123/UserOriginalsTimeline/other+/_="},
-			{"123", "", types.TimelineReplies, "123/UserRepliesTimeline/"},
-			{"123", "empty", types.TimelineTweets, ""},
-			{"123", "invalid", types.TimelineTweets, ""},
+			{"123", "", types.TimelineTweets, false, "123/0/false/"},
+			{"456", "", types.TimelineTweets, false, "456/0/false/"},
+			{"123", "other+/_=", types.TimelineTweets, false, "123/0/false/other+/_="},
+			{"123", "", types.TimelineReplies, false, "123/1/false/"},
+			{"123", "", types.TimelineTweets, true, "123/0/true/"},
+			{"123", "empty", types.TimelineTweets, false, ""},
+			{"123", "invalid", types.TimelineTweets, false, ""},
 		} {
 			for range 2 {
-				p, err := UserTweets(t.Context(), tc.id, tc.kind, tc.cursor, false)
+				p, err := UserTweets(t.Context(), tc.id, tc.kind, tc.cursor, tc.rss)
 				if tc.cursor == "invalid" {
-					if !errors.Is(err, types.ErrRateLimited) {
-						t.Fatalf("incomplete timeline error = %v, want ErrRateLimited", err)
+					if !errors.Is(err, types.ErrUnavailable) {
+						t.Fatalf("incomplete timeline error = %v, want ErrUnavailable", err)
 					}
 					continue
 				}
@@ -135,9 +114,9 @@ func TestUserTweetsCache(t *testing.T) {
 				}
 			}
 		}
-		want := int32(12)
+		want := int32(14)
 		if enabled {
-			want = 8 // four pages cached, two empty or invalid results refetched
+			want = 9 // five pages cached, two empty or invalid results refetched
 		}
 		if got := calls.Load() - before; got != want {
 			t.Fatalf("cache enabled %v: %d upstream requests, want %d", enabled, got, want)

@@ -314,23 +314,8 @@ func (s *Server) articleRoutes() {
 		if a == nil {
 			return c.fail(http.StatusNotFound, "Article not found")
 		}
-		var ids []string
-		for _, e := range a.Entities {
-			if e.Kind == "TWEET" {
-				ids = append(ids, e.TweetID)
-			}
-		}
-		tweets := map[int64]*types.Tweet{}
-		if len(ids) > 0 {
-			// Embedded tweets are optional; the article renders without them.
-			if ts, err := api.GraphTweetResults(ctx, ids); err == nil {
-				for _, t := range ts {
-					tweets[t.ID] = t
-				}
-			}
-		}
 		p := c.prefs()
-		return c.page(views.RenderArticle(a, tweets, c.fullPath(), p, id), views.PageOpts{
+		return c.page(views.RenderArticle(a, p, id), views.PageOpts{
 			TitleText:   a.Title,
 			TwitterLink: "https://x.com/" + a.User.Username + "/article/" + id,
 		})

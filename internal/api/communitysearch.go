@@ -22,7 +22,6 @@ func communitySearch(ctx context.Context, endpoint, key, text, after string) (gj
 		vars = vars.with("cursor", after)
 	}
 	req := gqlReq(endpoint, vars.String(), "")
-	req.search = true
 	return fetch(ctx, req)
 }
 

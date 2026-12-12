@@ -252,26 +252,13 @@ func (s *Server) statusRoutes() {
 		if err != nil {
 			return err
 		}
-		return c.page(views.RenderCommunityNotesTimeline(tl, c.prefs(), c.fullPath(), "helpful"), views.PageOpts{
+		return c.page(views.RenderCommunityNotesTimeline(tl, c.prefs(), c.fullPath()), views.PageOpts{
 			TitleText: "Community Notes - Rated Helpful",
 			Desc:      "Posts with community notes rated helpful by contributors",
 			OgTitle:   "Community Notes",
 			RSS:       communityNotesRss("/i/communitynotes/rss"),
 		})
 	})
-	s.get("/i/communitynotes/new/?", func(c *ctx) error {
-		tl, err := api.GraphCommunityNotesNew(c.r.Context())
-		if err != nil {
-			return err
-		}
-		return c.page(views.RenderCommunityNotesTimeline(tl, c.prefs(), c.fullPath(), "new"), views.PageOpts{
-			TitleText: "Community Notes - New",
-			Desc:      "The newest community notes",
-			OgTitle:   "Community Notes",
-			RSS:       communityNotesRss("/i/communitynotes/new/rss"),
-		})
-	})
-
 	s.get("/i/communitynotes/u/@alias", func(c *ctx) error {
 		alias := c.param("alias")
 		if alias == "" {

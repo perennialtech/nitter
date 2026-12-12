@@ -25,10 +25,6 @@ const (
 	hourInSeconds      = 60 * 60
 	GuestMaxReqs       = 50
 	GuestMaxAgeSeconds = 2 * hourInSeconds
-
-	// GraphUserTweetsV2 keeps working for sessions that other endpoints
-	// have rate limited.
-	GraphUserTweetsV2 = "LE3eTyeqhBh2g-fX85O2eQ/UserWithProfileTweetsQueryV2"
 )
 
 // mu guards the pools, the settings below and every Session's bookkeeping.
@@ -117,7 +113,7 @@ func isLimited(s *Session, req Req) bool {
 		return true
 	}
 	api := req.Endpoint(s)
-	if s.limited && api != GraphUserTweetsV2 {
+	if s.limited {
 		if now()-s.limitedAt > hourInSeconds {
 			s.limited = false
 			logf("resetting limit: %s", s)
@@ -133,7 +129,7 @@ func isLimited(s *Session, req Req) bool {
 
 func isReady(s *Session, req Req) bool {
 	return s != nil && s.pending < maxConcurrentReqs &&
-		!(req.Search && s.suspended) && !isLimited(s, req)
+		!isLimited(s, req)
 }
 
 func isGuestReady(s *Session, req Req) bool {
@@ -354,7 +350,7 @@ func GetSession(req Req) (*Session, error) {
 		}
 	}
 	primary, secondary := suspended, nonSuspended
-	if req.Search || req.PreferActive {
+	if req.PreferActive {
 		primary, secondary = nonSuspended, suspended
 	}
 	ready := primary
@@ -376,7 +372,7 @@ func GetSession(req Req) (*Session, error) {
 func selectCookieSession(sessions []*Session, req Req) (*Session, error) {
 	var best *Session
 	for _, s := range sessions {
-		if s.Kind != Cookie || !isReady(s, req) {
+		if s.Kind != Cookie || s.suspended || !isReady(s, req) {
 			continue
 		}
 		if best == nil || s.pending < best.pending {
@@ -397,8 +393,7 @@ func GetCookieSession(req Req) (*Session, error) {
 	return selectCookieSession(sessionPool, req)
 }
 
-// SetLimited marks s as rate limited on every endpoint but
-// GraphUserTweetsV2, for an hour.
+// SetLimited marks s as rate limited for an hour.
 func SetLimited(s *Session, req Req) {
 	mu.Lock()
 	defer mu.Unlock()

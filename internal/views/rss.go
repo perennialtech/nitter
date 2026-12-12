@@ -281,13 +281,9 @@ func RenderListRss(tweets []types.Tweets, l types.List, cfg *config.Config, p *p
 	})
 }
 
-// RenderCommunityNotesRss renders the community notes feed; tab is
-// "helpful" or "new". Notes are always shown, whatever the preferences.
-func RenderCommunityNotesRss(tweets []types.Tweets, tab string, cfg *config.Config, p *prefs.Prefs, translate bool) string {
-	path, label := "/i/communitynotes", "Rated Helpful"
-	if tab == "new" {
-		path, label = "/i/communitynotes/new", "New"
-	}
+// RenderCommunityNotesRss always includes notes, whatever the preferences.
+func RenderCommunityNotesRss(tweets []types.Tweets, cfg *config.Config, p *prefs.Prefs, translate bool) string {
+	const path, label = "/i/communitynotes", "Rated Helpful"
 	selfLink := cfg.URLPrefix() + path + "/rss"
 	if translate {
 		selfLink += "?tr=1"

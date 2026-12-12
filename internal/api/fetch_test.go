@@ -123,6 +123,9 @@ func TestFetchFailures(t *testing.T) {
 		want   error
 		calls  int32
 	}{
+		{"suspended object", 403, `{"errors":[{"code":64}]}`, 0, types.ErrUnavailable, 1},
+		{"suspended array", 200, `[{"code":64}]`, 0, types.ErrUnavailable, 1},
+		{"suspended JSON", 200, `{"errors":[{"code":64}]}`, 0, types.ErrUnavailable, 1},
 		{"rate limit code", 200, `{"errors":[{"code":88,"message":"Rate limit exceeded"}]}`, 0, types.ErrRateLimited, 1},
 		{"skipped code", 200, `{"errors":[{"code":144}],"data":{}}`, 0, nil, 1},
 		{"503", 503, "", 0, types.ErrBadClient, 2},
@@ -182,6 +185,13 @@ func TestGraphUserTweetsRetriesIncompleteTimeline(t *testing.T) {
 	const valid = `{"data":{"user":{"result":{"timeline":{"timeline":{"instructions":[]}}}}}}`
 	var calls atomic.Int32
 	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "api.fxtwitter.com" {
+			w.WriteHeader(502)
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/UserArticlesTweets") {
+			t.Errorf("unsupported fallback %s", r.URL.Path)
+		}
 		switch calls.Add(1) {
 		case 1:
 			w.Write([]byte(`{"data":{"user":{"result":{}}}}`))
@@ -192,7 +202,7 @@ func TestGraphUserTweetsRetriesIncompleteTimeline(t *testing.T) {
 		}
 	})
 
-	p, err := GraphUserTweets(t.Context(), "123", types.TimelineTweets, "", false)
+	p, err := GraphUserTweets(t.Context(), "123", types.TimelineArticles, "", false)
 	if err != nil || !p.Tweets.Beginning || len(p.Tweets.Content) != 0 || calls.Load() != 3 {
 		t.Fatalf("empty valid timeline = %+v, %v after %d requests", p.Tweets, err, calls.Load())
 	}
@@ -213,9 +223,13 @@ func TestGraphUserTweetsDistinguishesProtectedAndMissing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Host == "api.fxtwitter.com" {
+					w.WriteHeader(502)
+					return
+				}
 				w.Write([]byte(tc.body))
 			})
-			p, err := GraphUserTweets(t.Context(), "123", types.TimelineTweets, "next", false)
+			p, err := GraphUserTweets(t.Context(), "123", types.TimelineArticles, "next", false)
 			if tc.protected {
 				if err != nil || !p.User.Protected || len(p.Tweets.Content) != 0 || p.Tweets.Beginning {
 					t.Fatalf("protected timeline = %+v, %v", p, err)
@@ -248,9 +262,9 @@ func TestRetriesUseAnotherAttempt(t *testing.T) {
 	}
 }
 
-func TestFxTwitterFirstThenSessions(t *testing.T) {
+func TestFxTwitterFirstThenPublicProfile(t *testing.T) {
 	addCookieSessions(t, 1)
-	var fx, sessions atomic.Int32
+	var fx, pages atomic.Int32
 	fxStatus, fxReason := 200, ""
 	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host {
@@ -263,34 +277,34 @@ func TestFxTwitterFirstThenSessions(t *testing.T) {
 			w.Write([]byte(`{"code":` + strconv.Itoa(fxStatus) + `,"reason":"` + fxReason +
 				`","user":{"id":"12","screen_name":"jack"}}`))
 		case "x.com":
-			sessions.Add(1)
-			if !strings.HasSuffix(r.URL.Path, "/UserByScreenName") {
-				t.Errorf("session request %s", r.URL)
+			pages.Add(1)
+			if r.URL.Path != "/jack" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+				t.Errorf("public request %s", r.URL)
 			}
-			w.Write([]byte(`{"data":{"user":{"result":{"rest_id":"12"}}}}`))
+			w.Write([]byte(`<script>value:"{\"data\":{\"user_result_by_screen_name\":{\"result\":{\"core\":{\"screen_name\":\"jack\"},\"rest_id\":\"12\"}}}}",value:"{\"data\":{\"user_result_by_screen_name\":{\"result\":{\"core\":{\"screen_name\":\"Jack\",\"name\":\"Jack\",\"created_at_ms\":1198095632000},\"rest_id\":\"12\"}}}}"</script>`))
 		default:
 			t.Errorf("unexpected host %s", r.Host)
 		}
 	})
 
 	u, err := GraphUser(context.Background(), "jack")
-	if err != nil || u.ID != "12" || u.Username != "jack" || fx.Load() != 1 || sessions.Load() != 0 {
-		t.Fatalf("FxTwitter must answer: %+v, %v, fx %d, sessions %d", u, err, fx.Load(), sessions.Load())
+	if err != nil || u.ID != "12" || u.Username != "jack" || fx.Load() != 1 || pages.Load() != 0 {
+		t.Fatalf("FxTwitter must answer: %+v, %v, fx %d, pages %d", u, err, fx.Load(), pages.Load())
 	}
 	fxStatus = 500
-	if _, err := GraphUser(context.Background(), "jack"); err != nil || sessions.Load() != 1 {
-		t.Fatalf("a failed FxTwitter call must fall back to the sessions: %v, sessions %d", err, sessions.Load())
+	if u, err := GraphUser(context.Background(), "jack"); err != nil || u.ID != "12" || u.Username != "Jack" || u.JoinDate.Year() != 2007 || pages.Load() != 1 {
+		t.Fatalf("a failed FxTwitter call must fall back to the pages: %v, pages %d", err, pages.Load())
 	}
 	if !strings.Contains(formatAPIStats(), "fx profile error=1") {
 		t.Fatalf("stats: %s", formatAPIStats())
 	}
 	fxStatus = 404
-	if _, err := GraphUser(context.Background(), "jack"); err != nil || sessions.Load() != 2 {
-		t.Fatalf("an FxTwitter 404 must fall back to the sessions: %v, sessions %d", err, sessions.Load())
+	if u, err := GraphUser(context.Background(), "jack"); err != nil || u.ID != "12" || u.Username != "Jack" || u.JoinDate.Year() != 2007 || pages.Load() != 2 {
+		t.Fatalf("an FxTwitter 404 must fall back to the pages: %v, pages %d", err, pages.Load())
 	}
 	fxReason = "suspended"
-	if u, err := GraphUser(context.Background(), "jack"); err != nil || !u.Suspended || sessions.Load() != 2 {
-		t.Fatalf("FxTwitter must answer for a suspended user: %+v, %v, sessions %d", u, err, sessions.Load())
+	if u, err := GraphUser(context.Background(), "jack"); err != nil || !u.Suspended || pages.Load() != 2 {
+		t.Fatalf("FxTwitter must answer for a suspended user: %+v, %v, pages %d", u, err, pages.Load())
 	}
 }
 
@@ -336,8 +350,8 @@ func TestOAuthHeader(t *testing.T) {
 }
 
 func TestOAuthRequestTarget(t *testing.T) {
-	tg := userURL("jack").target(auth.OAuth)
-	if !strings.HasPrefix(tg.url, "https://api.x.com/graphql/"+graphUserV2+"?variables=") || tg.path != "/graphql/"+graphUserV2 {
+	tg := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}.String(), "").target(auth.OAuth)
+	if !strings.HasPrefix(tg.url, "https://api.x.com/graphql/"+graphTweetResult+"?variables=") || tg.path != "/graphql/"+graphTweetResult {
 		t.Fatalf("target %+v", tg)
 	}
 	tg = restReq(restLiveStream + "key").target(auth.Cookie)
@@ -561,21 +575,22 @@ func TestCouldntAuthInvalidatesSession(t *testing.T) {
 	}
 }
 
-func TestGraphTweetSearchCommunityFallbackAndTagGuestHandling(t *testing.T) {
-	t.Run("empty first page falls back to community search", func(t *testing.T) {
+func TestGraphTweetSearchCommunityFallback(t *testing.T) {
+	t.Run("unavailable FX search falls back directly to community search", func(t *testing.T) {
 		addCookieSessions(t, 1)
-		var sawSearch, sawCommunity bool
+		var sawFX, sawCommunity bool
 		var communityRawQuery string
 		fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Host == "api.fxtwitter.com" {
+				sawFX = true
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
 			switch {
-			case strings.HasSuffix(r.URL.Path, "/SearchTimeline"):
-				sawSearch = true
-				w.Write([]byte(`{"data":{}}`))
 			case strings.HasSuffix(r.URL.Path, "/GlobalCommunitiesLatestPostSearchTimeline"):
+				if !sawFX {
+					t.Error("community fallback preceded FxTwitter")
+				}
 				sawCommunity = true
 				communityRawQuery = gjson.Parse(r.URL.Query().Get("variables")).Get("rawQuery").String()
 				w.Write([]byte(`{"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[{"entryId":"tweet-1","content":{"itemContent":{"tweet_results":{"result":{"__typename":"Tweet","rest_id":"1","legacy":{"id_str":"1","full_text":"hello","user_id_str":"10"}}}}}}]}]}}}}}`))
@@ -588,8 +603,8 @@ func TestGraphTweetSearchCommunityFallbackAndTagGuestHandling(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GraphTweetSearch error: %v", err)
 		}
-		if !sawSearch || !sawCommunity {
-			t.Fatalf("sawSearch=%v sawCommunity=%v, want both true", sawSearch, sawCommunity)
+		if !sawFX || !sawCommunity || !tl.CommunityOnly {
+			t.Fatalf("sawFX=%v sawCommunity=%v, want both true", sawFX, sawCommunity)
 		}
 		if strings.Contains(communityRawQuery, "include:nativeretweets") {
 			t.Fatalf("community query kept include:nativeretweets: %q", communityRawQuery)
@@ -599,7 +614,7 @@ func TestGraphTweetSearchCommunityFallbackAndTagGuestHandling(t *testing.T) {
 		}
 	})
 
-	t.Run("guest mode avoids community search for hashtag and cashtag", func(t *testing.T) {
+	t.Run("guest search never calls SearchTimeline", func(t *testing.T) {
 		saveSettings(t)
 		origGuest := flags.GuestAuth
 		flags.GuestAuth = true
@@ -626,14 +641,86 @@ func TestGraphTweetSearchCommunityFallbackAndTagGuestHandling(t *testing.T) {
 
 		paths = nil
 		_, _ = GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "#golang"}, "")
-		if len(paths) == 0 || !strings.HasSuffix(paths[0], "/SearchTimeline") {
-			t.Fatalf("hashtag guest search paths = %v, want SearchTimeline first", paths)
+		if len(paths) != 1 || !strings.HasSuffix(paths[0], "/GlobalCommunitiesLatestPostSearchTimeline") {
+			t.Fatalf("hashtag guest search paths = %v, want community search only", paths)
 		}
 
 		paths = nil
 		_, _ = GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "$GOOG"}, "")
-		if len(paths) == 0 || !strings.HasSuffix(paths[0], "/SearchTimeline") {
-			t.Fatalf("cashtag guest search paths = %v, want SearchTimeline first", paths)
+		if len(paths) != 1 || !strings.HasSuffix(paths[0], "/GlobalCommunitiesLatestPostSearchTimeline") {
+			t.Fatalf("cashtag guest search paths = %v, want community search only", paths)
 		}
 	})
+}
+
+func TestUnavailableFxDoesNotUseRestrictedEndpoints(t *testing.T) {
+	addCookieSessions(t, 1)
+	var calls atomic.Int32
+	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "api.fxtwitter.com" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Errorf("unexpected session request %s %s", r.Host, r.URL.Path)
+		}
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	ctx := t.Context()
+	for _, kind := range []types.TimelineKind{types.TimelineTweets, types.TimelineReplies, types.TimelineMedia} {
+		for _, rss := range []bool{false, true} {
+			if _, err := GraphUserTweets(ctx, "123", kind, "", rss); !errors.Is(err, types.ErrUnavailable) {
+				t.Fatalf("kind %d rss %t: %v", kind, rss, err)
+			}
+		}
+	}
+	_, err := GraphFollowers(ctx, "123", "")
+	if !errors.Is(err, types.ErrUnavailable) {
+		t.Fatalf("followers: %v", err)
+	}
+	_, err = GraphFollowing(ctx, "123", "")
+	if !errors.Is(err, types.ErrUnavailable) {
+		t.Fatalf("following: %v", err)
+	}
+	_, err = GraphUserByID(ctx, "123")
+	if !errors.Is(err, types.ErrUnavailable) {
+		t.Fatalf("profile: %v", err)
+	}
+	_, err = AboutAccount(ctx, types.User{ID: "123"})
+	if !errors.Is(err, types.ErrUnavailable) {
+		t.Fatalf("about: %v", err)
+	}
+	_, err = Replies(ctx, "20", "page2", types.RankingRelevance)
+	if !errors.Is(err, types.ErrUnavailable) {
+		t.Fatalf("replies: %v", err)
+	}
+	_, err = GraphArticle(ctx, "20")
+	if !errors.Is(err, types.ErrUnavailable) {
+		t.Fatalf("article: %v", err)
+	}
+	if calls.Load() != 15 {
+		t.Errorf("got %d FxTwitter requests, want 15", calls.Load())
+	}
+}
+
+func TestFxSinglePostFallback(t *testing.T) {
+	addCookieSessions(t, 1)
+	var calls atomic.Int32
+	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			if r.Host != "api.fxtwitter.com" || r.URL.Path != "/2/conversation/20" {
+				t.Errorf("unexpected conversation request %s", r.URL)
+			}
+			w.WriteHeader(404)
+		case 2:
+			if r.Host != "api.fxtwitter.com" || r.URL.Path != "/2/status/20" {
+				t.Errorf("unexpected post request %s", r.URL)
+			}
+			w.Write([]byte(`{"code":200,"status":` + fxPost("20", "12", "") + `}`))
+		default:
+			t.Errorf("unexpected fallback %s", r.URL)
+		}
+	})
+	conv, err := Tweet(t.Context(), "20", "", types.RankingRelevance)
+	if err != nil || conv == nil || conv.Tweet == nil || conv.Tweet.ID != 20 || !conv.Replies.Beginning || calls.Load() != 2 {
+		t.Fatalf("conv=%+v err=%v", conv, err)
+	}
 }

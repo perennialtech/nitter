@@ -124,6 +124,8 @@ func (s *Server) handleError(c *ctx, err error) {
 	switch {
 	case errors.Is(err, context.Canceled) && c.r.Context().Err() != nil:
 		// The client went away; there's nobody to answer.
+	case errors.Is(err, types.ErrUnavailable):
+		c.fail(http.StatusServiceUnavailable, "This content is temporarily unavailable. Try again later.")
 	case errors.Is(err, types.ErrRateLimited):
 		c.fail(http.StatusTooManyRequests, "Instance has been rate limited.<br>Use "+
 			link("another instance", instancesURL)+" or try again later.")

@@ -2,11 +2,7 @@
 
 package api
 
-import (
-	"strings"
-
-	"github.com/perennialtech/nitter/internal/auth"
-)
+import "strings"
 
 // compact strips the spaces and newlines the templates below are written
 // with, as upstream does.
@@ -19,60 +15,33 @@ const (
 	consumerSecret                 = "Bcs59EFbbsdF6Sl9Ng71smgStWEGwXXKSjYvPVt7qys"
 	bearerToken                    = "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
 	bearerToken2                   = "Bearer AAAAAAAAAAAAAAAAAAAAAFXzAwAAAAAAMHCxpeSDG1gLNLghVe8d74hl6k4%3DRUMF4xAQLsbeBhTSRrCiQpJtxoGWeyHrDb5te2jpGskWDFW82F"
-	graphUser                      = "Gb-d6r0vxPOADdG62OEBpQ/UserByScreenName"
-	graphUserV2                    = "-ZzAG_Bckx16LMbEvHC3lg/UserResultByScreenNameQuery"
-	graphUserById                  = "xvmVfRLmnr1alc5f2dib0Q/UserByRestId"
-	graphUserTweetsV2              = auth.GraphUserTweetsV2
-	graphUserTweetsAndRepliesV2    = "AcYHjc_YAx-9_rKWdMsKvA/UserWithProfileTweetsAndRepliesQueryV2"
-	graphUserTweets                = "SXVCYB8XHSS25nzIljNtZA/UserTweets"
-	graphUserTweetsOriginals       = "Yr8749ieoUptxRqQv766Fw/UserOriginalsTimeline"
-	graphUserTweetsAndReplies      = "qUpkZU6eN8MbtQb7rC_pYg/UserTweetsAndReplies"
-	graphUserReplies               = "xz348nziCm96wndJ1S0MUQ/UserRepliesTimeline"
-	graphUserMedia                 = "VyudDWQnr9vJNw7GasFz2g/UserMedia"
-	graphUserMediaV2               = "WK111rbR0vM0ZX4lyZCYjw/MediaTimelineV2"
 	graphUserArticles              = "ZmMjUyrTpwYfTGAdylEyMw/UserArticlesTweets"
-	graphUserArticlesV2            = "PsGixN38UZz2RheyayNB5Q/UserProfileArticlesTimelineQuery"
 	graphUserReposts               = "CnNg1YiKG7bRgi-RoIfKsw/UserRepostsTimeline"
-	graphTweet                     = "OZMbEnEa96AN8Pq6HyTWdw/ConversationTimeline"
-	graphTweetDetail               = "XMOz5h24KAZ86qKffKTLdQ/TweetDetail"
 	graphTweetResult               = "xYOrBQoTlfKJJPsX76MZEw/TweetResultByIdQuery"
 	graphTweetEditHistory          = "1izbuOcH_QpuMcyCxOXkAg/TweetEditHistory"
-	graphSearchTimeline            = "hyPfJYJ_XAtDYoslQc-Rgg/SearchTimeline"
 	graphRetweeters                = "53eDOg7W9h2J866mtRyaXA/Retweeters"
 	graphBirdwatchNotes            = "gIsAL0K8Ceo7h4lY149Eog/BirdwatchFetchNotes"
 	graphBirdwatchContributorNotes = "DM12wC9t64PNE_tB9syjRw/BirdwatchFetchContributorNotesSlice"
 	graphBirdwatchOneNote          = "1lt6XSRik4s93WG0BrEvig/BirdwatchFetchOneNote"
 	graphBirdwatchGlobalTimeline   = "8h4-Db-fcu8bNAA7mpNAVw/BirdwatchFetchGlobalTimeline"
-	graphGenericTimelineById       = "yXgbfagsvlYI3tUiju1_tA/GenericTimelineById"
 	graphStoryTopic                = "I3V_Tt32aTZdw7cBdKUJbg/useStoryTopicQuery"
 	graphAiTrend                   = "qrhDEwcC6kB5TIalxd-4XA/AiTrendByRestId"
-	communityNotesNewTimelineId    = "VGltZWxpbmU6CwA6AAAAEjcxMzgxNDUxOTEwNTk5ODg0OAA="
 	graphListById                  = "niz0TtOxL2zIcbq6_NQiNw/ListByRestId"
 	graphListBySlug                = "RqkWNDQpOntlxNtJa4RIoQ/ListBySlug"
 	graphListMembers               = "8rYmkvWQe9jRRZdy_-vkGA/ListMembers"
 	graphListTweets                = "0QJtcuMzVywHGAWD6Dtjlw/ListTimeline"
-	graphAboutAccount              = "TzOG2twZEfhr9KmClvVVqA/AboutAccountQuery"
 	graphCommunity                 = "-ElI1vg3dYbttVMhBhGdLw/CommunityQuery"
 	graphCommunityTweets           = "EwftYyqQemkckQ0wzGM6uw/CommunityTweetsTimeline"
 	graphCommunityMedia            = "ESJtwnI_apuGesbJncpc0Q/CommunityMediaTimeline"
 	graphCommunityMembers          = "woAp_YdzAdqnWDrqLTNpAw/membersSliceTimeline_Query"
 	graphCommunityModerators       = "0oYT9GRiWUhrz5xoqFE9uw/moderatorsSliceTimeline_Query"
 	graphCommunityHashtags         = "D5EqomOIWeJnSkMhL-FLew/CommunityHashtagsTimeline"
-	graphTweetResultByRestId       = "GZsN2Pc4knAoit6pXa4HSA/TweetResultByRestId"
-	graphTweetResultsByRestIds     = "Pho4sg8jLcrVlMeclMayrg/TweetResultsByRestIds"
 	graphBroadcast                 = "RG6wSogandh6WPIzxW9aag/BroadcastQuery"
 	graphAudioSpace                = "Bh0L6azTQoMs9rJKeCF4wQ/AudioSpaceById"
 	restLiveStream                 = "1.1/live_video_stream/status/"
 	restBroadcastsShow             = "1.1/broadcasts/show.json"
 	restTrends                     = "1.1/trends/place.json"
-	graphFollowers                 = "JNyQdTISpzCkj_1fqxDvFg/Followers"
-	graphFollowing                 = "qGZZDF3mp91q7X22s3HxpA/Following"
-	articleFieldToggles            = `{"withArticleRichContentState":true,"withArticlePlainText":false,"withArticleSummaryText":true,"withArticleVoiceOver":true}`
-	tweetTransFieldToggles         = `{"withArticleRichContentState":true,"withArticlePlainText":false,"withArticleSummaryText":true,"withArticleVoiceOver":true,"withPayments":false}`
-	userFieldToggles               = `{"withPayments":false,"withAuxiliaryUserLabels":true}`
 	userTweetsFieldToggles         = `{"withArticleRichContentState":true,"withArticlePlainText":false}`
-	userRepliesFieldToggles        = `{"withPayments":false,"withArticlePlainText":false}`
-	tweetDetailFieldToggles        = `{"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false}`
 )
 
 var (
@@ -121,30 +90,6 @@ var (
   "responsive_web_enhance_cards_enabled": false
 }`)
 
-	tweetVars = compact(`{
-  "postId": "$1",
-  $2
-  "ranking_mode": "$3",
-  "includeHasBirdwatchNotes": false,
-  "includePromotedContent": false,
-  "withBirdwatchNotes": true,
-  "withVoice": false,
-  "withV2Timeline": true
-}`)
-
-	tweetDetailVars = compact(`{
-  "focalTweetId": "$1",
-  $2
-  "referrer": "profile",
-  "with_rux_injections": false,
-  "rankingMode": "$3",
-  "includePromotedContent": true,
-  "withCommunity": true,
-  "withQuickPromoteEligibilityTweetFields": true,
-  "withBirdwatchNotes": true,
-  "withVoice": true
-}`)
-
 	tweetEditHistoryVars = compact(`{
   "tweetId": "$1",
   "withQuickPromoteEligibilityTweetFields": true
@@ -153,42 +98,6 @@ var (
 	restIdVars = compact(`{
   "rest_id": "$1", $2
   "count": $3
-}`)
-
-	userMediaVars = compact(`{
-  "userId": "$1", $2
-  "count": $3,
-  "includePromotedContent": false,
-  "withClientEventToken": false,
-  "withBirdwatchNotes": false,
-  "withVoice": true
-}`)
-
-	userTweetsVars = compact(`{
-  "userId": "$1", $2
-  "count": 20,
-  "includePromotedContent": false,
-  "withQuickPromoteEligibilityTweetFields": true,
-  "withBirdwatchNotes": true,
-  "withVoice": true
-}`)
-
-	userTweetsAndRepliesVars = compact(`{
-  "userId": "$1", $2
-  "count": 20,
-  "includePromotedContent": false,
-  "withCommunity": true,
-  "withBirdwatchNotes": true,
-  "withVoice": true
-}`)
-
-	userRepliesVars = compact(`{
-  "userId": "$1", $2
-  "count": 20,
-  "includePromotedContent": false,
-  "withCommunity": true,
-  "withBirdwatchNotes": true,
-  "withVoice": true
 }`)
 
 	userArticlesVars = compact(`{
@@ -222,49 +131,6 @@ var (
 
 	birdwatchGlobalTimelineVars = compact(`{
   "count": 200
-}`)
-
-	genericTimelineVars = compact(`{
-  "timelineId": "$1",
-  "count": 200,
-  "withQuickPromoteEligibilityTweetFields": true
-}`)
-
-	articleVars = compact(`{
-  "tweetId": "$1",
-  "includePromotedContent": false,
-  "withBirdwatchNotes": true,
-  "withVoice": true,
-  "withCommunity": true
-}`)
-
-	articleBatchVars = compact(`{
-  "tweetIds": $1,
-  "includePromotedContent": false,
-  "withBirdwatchNotes": true,
-  "withVoice": true,
-  "withCommunity": true
-}`)
-
-	tweetByRestIdVars = compact(`{
-  "tweetId": "$1",
-  "includePromotedContent": false,
-  "withBirdwatchNotes": false,
-  "withVoice": false,
-  "withCommunity": false
-}`)
-
-	tweetTransVars = compact(`{
-  "tweetId": "$1",
-  "includePromotedContent": true,
-  "withBirdwatchNotes": true,
-  "withVoice": true,
-  "withCommunity": true
-}`)
-
-	userByRestIdVars = compact(`{
-  "userId": "$1",
-  "withSafetyModeUserFields": true
 }`)
 
 	communityTweetsVars = compact(`{

@@ -20,13 +20,9 @@ type ProbeResult struct {
 	Body string
 }
 
-// ProbeSession requests jack's media timeline with a session, outside the
-// pool and without retries, to check whether the session still works.
+// ProbeSession checks the single-post endpoint outside the session pool.
 func ProbeSession(ctx context.Context, s *auth.Session) (ProbeResult, error) {
-	req := apiReq{
-		oauth:  apiURL{endpoint: graphUserMedia, params: []param{{"variables", format(userMediaVars, "12", "", "20")}, {"features", gqlFeatures}}},
-		cookie: apiURL{endpoint: graphUserMedia, params: []param{{"variables", format(userMediaVars, "12", "", "20")}, {"features", gqlFeatures}}},
-	}
+	req := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}.String(), "")
 	t := req.target(s.Kind)
 	headers, err := genHeaders(ctx, s, t, false)
 	if err != nil {

@@ -76,22 +76,6 @@ func RenderTrendsPage(page TrendsPage, p *prefs.Prefs) template.HTML {
 	return exec("trendsPage", map[string]any{"Page": page, "Results": results})
 }
 
-func RenderStory(detail types.StoryDetail, active int, posts types.Timeline, p *prefs.Prefs, path string) template.HTML {
-	var tabs []TrendsTab
-	var extra string
-	for i, tab := range detail.Timelines {
-		link := path
-		if i != 0 {
-			params := url.Values{"timeline": {tab.ID}}.Encode()
-			link += "?" + params
-			if active == i {
-				extra = params + "&"
-			}
-		}
-		tabs = append(tabs, TrendsTab{Label: tab.Label, URL: link, Active: active == i})
-	}
-	return exec("storyDetail", map[string]any{
-		"Detail": detail, "Updated": storyTime(detail.UpdatedMs), "Tabs": tabs,
-		"Posts": renderTimelineTweets(posts, p, path, nil, extra),
-	})
+func RenderStory(detail types.StoryDetail) template.HTML {
+	return exec("storyDetail", map[string]any{"Detail": detail, "Updated": storyTime(detail.UpdatedMs)})
 }

@@ -118,7 +118,6 @@ type apiURL struct {
 type apiReq struct {
 	oauth        apiURL
 	cookie       apiURL
-	search       bool
 	preferActive bool
 }
 
@@ -126,7 +125,6 @@ func (r apiReq) auth() auth.Req {
 	return auth.Req{
 		OAuth:        r.oauth.endpoint,
 		Cookie:       r.cookie.endpoint,
-		Search:       r.search,
 		PreferActive: r.preferActive,
 	}
 }
@@ -502,7 +500,7 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 			auth.Invalidate(s)
 			s = nil
 			err = types.ErrRateLimited
-		case errors.Is(err, types.ErrInternal), errors.Is(err, types.ErrBadClient), isDialError(err):
+		case errors.Is(err, types.ErrUnavailable), errors.Is(err, types.ErrInternal), errors.Is(err, types.ErrBadClient), isDialError(err):
 		case !errors.Is(err, types.ErrRateLimited):
 			log.Printf("error: %v, session: %s, url: %s", err, s, t.url)
 			err = types.ErrRateLimited
@@ -534,6 +532,18 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 		return "", fmt.Errorf("rate limit headers: %w", err)
 	}
 
+	if resp.status == http.StatusForbidden || strings.HasPrefix(body, "[") {
+		js := gjson.Parse(body)
+		if js.IsObject() {
+			js = js.Get("errors")
+		}
+		for _, e := range items(js) {
+			if types.ErrorCode(e.Get("code").Int()) == types.ErrSessionSuspended {
+				log.Printf("[sessions] X denied %s (code 64)", req.apiName())
+				return "", types.ErrUnavailable
+			}
+		}
+	}
 	if body != "" {
 		switch {
 		case isCloudflareHTML(body):
@@ -543,6 +553,9 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 			codes, err := errorCodes(body)
 			if err != nil {
 				return "", err
+			}
+			if containsAny(codes, types.ErrSessionSuspended) {
+				return "", types.ErrUnavailable
 			}
 			if !containsAny(codes, errorsToSkip...) {
 				log.Printf("Fetch error, API: %s, errors: %v, session: %s", t.path, codes, s)

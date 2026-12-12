@@ -7,11 +7,13 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
+	"golang.org/x/net/html"
 
 	"github.com/perennialtech/nitter/internal/flags"
 	"github.com/perennialtech/nitter/internal/formatters"
@@ -50,31 +52,6 @@ func cursorParam(after string) string {
 	return `"cursor":` + quote(after) + ","
 }
 
-func mediaURL(id, cursor string) apiReq {
-	return gqlReq(graphUserMedia, format(userMediaVars, id, cursor, "100"), "")
-}
-
-func userTweetsURL(id, cursor string, rss bool) apiReq {
-	// Existing /@user/rss subscribers expect the full tweet timeline, including
-	// reposts; the newer UI's originals-only endpoint must not change the feed.
-	endpoint := graphUserTweetsOriginals
-	if rss || flags.GuestAuth {
-		endpoint = graphUserTweets
-	}
-	return gqlReq(endpoint, format(userTweetsVars, id, cursor, "20"), userTweetsFieldToggles)
-}
-
-func userTweetsAndRepliesURL(id, cursor string) apiReq {
-	return gqlReq(graphUserTweetsAndReplies, format(userTweetsAndRepliesVars, id, cursor), userTweetsFieldToggles)
-}
-
-func userRepliesURL(id, cursor string, rss bool) apiReq {
-	if rss {
-		return userTweetsAndRepliesURL(id, cursor)
-	}
-	return gqlReq(graphUserReplies, format(userRepliesVars, id, cursor), userRepliesFieldToggles)
-}
-
 func userArticlesURL(id, cursor string) apiReq {
 	return gqlReq(graphUserArticles, format(userArticlesVars, id, cursor), userTweetsFieldToggles)
 }
@@ -83,21 +60,63 @@ func userRepostsURL(id, cursor string) apiReq {
 	return gqlReq(graphUserReposts, format(userRepostsVars, id, cursor), userTweetsFieldToggles)
 }
 
-func tweetDetailURL(id, cursor string, mode types.RankingMode) apiReq {
-	return gqlReq(graphTweetDetail, format(tweetDetailVars, id, cursor, string(mode)), tweetDetailFieldToggles)
-}
-
-func userURL(username string) apiReq {
-	cookieVars := obj{{"screen_name", username}, {"withGrokTranslatedBio", false}}.String()
-	return apiReq{
-		cookie: gqlURL(graphUser, cookieVars, tweetDetailFieldToggles),
-		oauth:  gqlURL(graphUserV2, obj{{"screen_name", username}}.String(), ""),
-	}
-}
-
 func restReq(endpoint string) apiReq {
 	u := apiURL{endpoint: endpoint}
 	return apiReq{cookie: u, oauth: u}
+}
+
+var handlePattern = regexp.MustCompile("^[a-zA-Z0-9_]{1,15}$")
+
+// FxTwitter can serve timelines by ID even when its handle lookup fails.
+// X embeds two profile records in the public page. Only the full record
+// carries the display name. Read the JSON strings without executing scripts.
+func publicProfile(ctx context.Context, handle string) (types.User, error) {
+	if !handlePattern.MatchString(handle) {
+		return types.User{}, nil
+	}
+	resp, err := doRequest(ctx, http.MethodGet, "https://x.com/"+handle, http.Header{"User-Agent": {"Nitter"}}, "", apiTimeout)
+	if err != nil {
+		return types.User{}, err
+	}
+	if resp.status == http.StatusNotFound {
+		return types.User{}, nil
+	}
+	if resp.status != http.StatusOK {
+		return types.User{}, types.ErrUnavailable
+	}
+	z := html.NewTokenizer(strings.NewReader(resp.body))
+	const prefix = `value:"{\"data\":{\"user_result_by_screen_name\":`
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return types.User{}, types.ErrUnavailable
+		case html.StartTagToken:
+			name, _ := z.TagName()
+			if string(name) != "script" || z.Next() != html.TextToken {
+				continue
+			}
+			script := string(z.Text())
+			for {
+				i := strings.Index(script, prefix)
+				if i < 0 {
+					break
+				}
+				value := gjson.Parse(script[i+len("value:"):])
+				script = script[i+len(prefix):]
+				if value.Type != gjson.String {
+					continue
+				}
+				js := gjson.Parse(value.Str)
+				u := parser.ParseGraphUser(js)
+				if u.Suspended {
+					return u, nil
+				}
+				if u.ID != "" && isDigits(u.ID) && u.Fullname != "" && strings.EqualFold(u.Username, handle) {
+					return u, nil
+				}
+			}
+		}
+	}
 }
 
 // GraphUser fetches a profile by username.
@@ -109,11 +128,7 @@ func GraphUser(ctx context.Context, username string) (types.User, error) {
 	if !fxFailed(err) {
 		return u, err
 	}
-	js, err := fetchRawJSON(ctx, userURL(username))
-	if err != nil {
-		return types.User{}, err
-	}
-	return parser.ParseGraphUser(js), nil
+	return publicProfile(ctx, username)
 }
 
 func isDigits(s string) bool {
@@ -134,23 +149,37 @@ func GraphUserByID(ctx context.Context, id string) (types.User, error) {
 	if !fxFailed(err) {
 		return u, err
 	}
-	js, err := fetchRawJSON(ctx, gqlReq(graphUserById, format(userByRestIdVars, id), ""))
+	// FxTwitter can still resolve the author of a numeric timeline when
+	// the profile request itself returns a spurious 404.
+	tl, err := fxUserTimeline(ctx, id, "statuses", 20, "", param{"with_replies", "true"})
 	if err != nil {
 		return types.User{}, err
 	}
-	return parser.ParseGraphUser(js), nil
+	for _, thread := range tl.Content {
+		if t := thread[0]; t.Retweet == nil && handlePattern.MatchString(t.User.Username) {
+			return t.User, nil
+		}
+	}
+	return types.User{}, types.ErrUnavailable
 }
 
-// AboutAccount fetches the "About this account" details of a profile.
-func AboutAccount(ctx context.Context, username string) (types.AccountInfo, error) {
-	if username == "" {
-		return types.AccountInfo{}, nil
+// AboutAccount supplements the profile with FxTwitter's account metadata.
+func AboutAccount(ctx context.Context, u types.User) (types.AccountInfo, error) {
+	info := types.AccountInfo{Username: u.Username, Fullname: u.Fullname, UserPic: u.UserPic,
+		JoinDate: u.JoinDate, VerifiedType: u.VerifiedType, Suspended: u.Suspended}
+	if u.ID == "" || u.Suspended {
+		return info, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphAboutAccount, obj{{"screenName", username}}.String(), ""))
+	js, err := fxGet(ctx, "profile/about", "profile/id:"+u.ID+"/about", nil, false)
 	if err != nil {
-		return types.AccountInfo{}, err
+		return info, err
 	}
-	return parser.ParseAboutAccount(js), nil
+	a := js.Get("about_account")
+	info.BasedIn = getStr(a.Get("based_in"))
+	info.Source = getStr(a.Get("source"))
+	info.UsernameChanges = getInt(a.Get("username_changes.count"))
+	info.LastUsernameChange = parser.GetTime(a.Get("username_changes.last_changed_at"))
+	return info, nil
 }
 
 // BroadcastInfo fetches a live broadcast.
@@ -232,51 +261,49 @@ func AudioSpace(ctx context.Context, id string) (types.AudioSpace, error) {
 	return parser.ParseAudioSpace(js), nil
 }
 
-// GraphUserTweets fetches a page of a profile tab. rss selects the feeds
-// RSS subscribers expect.
+// GraphUserTweets keeps the web tabs separate while RSS includes reposts
+// and the replies feed includes ordinary posts.
 func GraphUserTweets(ctx context.Context, id string, kind types.TimelineKind, after string,
 	rss bool) (types.Profile, error) {
 	if id == "" {
 		return types.Profile{}, nil
 	}
-	// FxTwitter's statuses tab includes reposts, like UserTweets, so it serves the
-	// tabs that use UserTweets; the web tab's originals-only timeline and its
-	// pinned post have no FxTwitter equivalent.
-	fxTab, fxCount := "", 20
-	var fxParams []param
+	var req apiReq
 	switch kind {
-	case types.TimelineTweets:
-		if rss || flags.GuestAuth {
-			fxTab = "statuses"
-		}
-	case types.TimelineReplies:
-		if rss {
-			fxTab = "statuses"
-			fxParams = append(fxParams, param{"with_replies", "true"})
-		}
-	case types.TimelineMedia:
-		fxTab, fxCount = "media", 100
-	}
-	if fxTab != "" {
-		tl, err := fxUserTimeline(ctx, id, fxTab, fxCount, after, fxParams...)
+	case types.TimelineArticles:
+		tl, err := fxUserTimeline(ctx, id, "articles", 20, after)
 		if !fxFailed(err) {
 			return types.Profile{Tweets: tl}, err
 		}
-	}
-
-	cursor := cursorParam(after)
-	var req apiReq
-	switch kind {
-	case types.TimelineReplies:
-		req = userRepliesURL(id, cursor, rss)
+		req = userArticlesURL(id, cursorParam(after))
 	case types.TimelineMedia:
-		req = mediaURL(id, cursor)
-	case types.TimelineArticles:
-		req = userArticlesURL(id, cursor)
-	case types.TimelineReposts:
-		req = userRepostsURL(id, cursor)
+		tl, err := fxUserTimeline(ctx, id, "media", 100, after)
+		return types.Profile{Tweets: tl}, err
 	default:
-		req = userTweetsURL(id, cursor, rss)
+		// The replies-inclusive feed also works when the default feed is down.
+		tl, err := fxUserTimeline(ctx, id, "statuses", 20, after, param{"with_replies", "true"})
+		if fxFailed(err) && kind == types.TimelineTweets && after == "" {
+			tl, err = fxUserTimeline(ctx, id, "statuses", 20, "")
+		}
+		if err == nil {
+			tl.Content = slices.DeleteFunc(tl.Content, func(thread types.Tweets) bool {
+				t := thread[0]
+				switch kind {
+				case types.TimelineReplies:
+					return !rss && !flags.GuestAuth && (t.Retweet != nil || t.ReplyID == 0)
+				case types.TimelineReposts:
+					return t.Retweet == nil
+				default:
+					return t.ReplyID != 0 || (!rss && t.Retweet != nil)
+				}
+			})
+			if kind != types.TimelineReposts || len(tl.Content) > 0 || after != "" {
+				return types.Profile{Tweets: tl}, nil
+			}
+		} else if kind != types.TimelineReposts || ctx.Err() != nil || after != "" {
+			return types.Profile{}, err
+		}
+		req = userRepostsURL(id, cursorParam(after))
 	}
 	var profile types.Profile
 	_, err := fetchValidated(ctx, req, func(js gjson.Result) error {
@@ -459,90 +486,52 @@ func GraphListMembers(ctx context.Context, list types.List, after string) (types
 	return parser.ParseGraphListMembers(js, after), nil
 }
 
-func graphUserConnections(ctx context.Context, userID, endpoint string, kind types.QueryKind,
-	after string) (types.Result[types.User], error) {
-	if userID == "" {
-		return types.Result[types.User]{}, nil
-	}
-	res, err := fxConnections(ctx, userID, kind, 20, after)
-	if !fxFailed(err) {
-		return res, err
-	}
-	vars := obj{
-		{"userId", userID},
-		{"count", 20},
-		{"includePromotedContent", false},
-		{"withGrokTranslatedBio", true},
-	}
-	if after != "" {
-		vars = vars.with("cursor", after)
-	}
-	js, err := fetchRawJSON(ctx, gqlReq(endpoint, vars.String(), ""))
-	if err != nil {
-		return types.Result[types.User]{}, err
-	}
-	return parser.ParseGraphFollowers(js, after, kind), nil
-}
-
 // GraphFollowers fetches a page of a user's followers.
 func GraphFollowers(ctx context.Context, userID, after string) (types.Result[types.User], error) {
-	return graphUserConnections(ctx, userID, graphFollowers, types.QueryFollowers, after)
+	return fxConnections(ctx, userID, types.QueryFollowers, 20, after)
 }
 
 // GraphFollowing fetches a page of the users a user follows.
 func GraphFollowing(ctx context.Context, userID, after string) (types.Result[types.User], error) {
-	return graphUserConnections(ctx, userID, graphFollowing, types.QueryFollowing, after)
+	return fxConnections(ctx, userID, types.QueryFollowing, 20, after)
 }
 
-// GraphTweetResult fetches a single tweet with TweetResultByIdQuery.
-func GraphTweetResult(ctx context.Context, id string) (*types.Tweet, error) {
-	if id == "" {
+// TweetByRestID fetches a single post for embeds and thread fallbacks.
+func TweetByRestID(ctx context.Context, id string) (*types.Tweet, error) {
+	if id == "" || !isDigits(id) {
 		return nil, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphTweetResult, obj{{"rest_id", id}}.String(), ""))
+	js, err := fxGet(ctx, "status", "status/"+id, nil, false)
+	if err == nil {
+		if tweet := parseFxTweet(js.Get("status")); tweet.ID != 0 {
+			return tweet, nil
+		}
+	} else if !fxFailed(err) {
+		return nil, err
+	}
+	js, err = fetch(ctx, gqlReq(graphTweetResult, obj{{"rest_id", id}}.String(), ""))
 	if err != nil {
 		return nil, err
 	}
 	return parser.ParseGraphTweetResult(js), nil
 }
 
-// TweetByRestID fetches a single tweet.
-func TweetByRestID(ctx context.Context, id string) (*types.Tweet, error) {
-	if id == "" {
-		return nil, nil
-	}
-	js, err := fetch(ctx, gqlReq(graphTweetResultByRestId, format(tweetByRestIdVars, id), articleFieldToggles))
-	if err != nil {
-		return nil, err
-	}
-	return parser.ParseTweetByRestID(js), nil
-}
-
-// TweetTranslation fetches a tweet with Twitter's translations of it.
-func TweetTranslation(ctx context.Context, id string) (*types.Tweet, error) {
-	if id == "" {
-		return nil, nil
-	}
-	js, err := fetch(ctx, gqlReq(graphTweetResultByRestId, format(tweetTransVars, id), tweetTransFieldToggles))
-	if err != nil {
-		return nil, err
-	}
-	return parser.ParseTweetByRestID(js), nil
-}
-
 func conversation(ctx context.Context, id, after string, mode types.RankingMode) (*types.Conversation, error) {
-	if id == "" {
+	if id == "" || !isDigits(id) {
 		return nil, nil
 	}
 	conv, err := fxConversation(ctx, id, mode, after)
 	if !fxFailed(err) {
 		return conv, err
 	}
-	js, err := fetch(ctx, tweetDetailURL(id, cursorParam(after), mode))
-	if err != nil {
+	if after != "" {
 		return nil, err
 	}
-	return parser.ParseGraphConversation(js, id), nil
+	t, err := TweetByRestID(ctx, id)
+	if err != nil || t == nil {
+		return nil, err
+	}
+	return &types.Conversation{Tweet: t, Replies: types.Result[types.Chain]{Beginning: true}}, nil
 }
 
 // Replies fetches the page of replies to tweet id after the cursor.
@@ -649,26 +638,6 @@ func GraphBirdwatchGlobalTimeline(ctx context.Context) (types.Timeline, error) {
 	return parser.ParseBirdwatchGlobalTimeline(js), nil
 }
 
-// GraphCommunityNotesNew fetches the posts with new community notes.
-func GraphCommunityNotesNew(ctx context.Context) (types.Timeline, error) {
-	js, err := fetch(ctx, gqlReq(graphGenericTimelineById, format(genericTimelineVars, communityNotesNewTimelineId), ""))
-	if err != nil {
-		return types.Timeline{}, err
-	}
-	return parser.ParseGenericTweetTimeline(js), nil
-}
-
-func searchVars(rawQuery, product string) obj {
-	return obj{
-		{"rawQuery", rawQuery},
-		{"count", 20},
-		{"querySource", "typed_query"},
-		{"product", product},
-		{"withGrokTranslatedBio", true},
-		{"withQuickPromoteEligibilityTweetFields", false},
-	}
-}
-
 // GraphTweetSearch fetches a page of tweets matching q. A cursor of the form
 // "maxid:<id>" pages back from that tweet instead.
 func GraphTweetSearch(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
@@ -713,34 +682,21 @@ func GraphTweetSearch(ctx context.Context, q types.Query, after string) (types.T
 	}
 
 	if !fromFx {
-		trimmed := strings.TrimSpace(q.Text)
-		tagSearch := len(trimmed) > 0 && (trimmed[0] == '#' || trimmed[0] == '$')
-		if flags.GuestAuth && !tagSearch {
-			tl, err := fetchTweetSearchPage(ctx, q, rawQuery, product, after, cursor, true)
-			if err != nil {
-				return types.Timeline{}, err
-			}
-			result = tl
-		} else {
-			tl, err := fetchTweetSearchPage(ctx, q, rawQuery, product, after, cursor, false)
-			if err != nil {
-				if after != "" || errors.Is(err, types.ErrNoSessions) {
-					return types.Timeline{}, err
-				}
-				fb, ferr := fetchTweetSearchPage(ctx, q, rawQuery, product, after, cursor, true)
-				if ferr != nil {
-					return types.Timeline{}, err
-				}
-				result = fb
-			} else {
-				result = tl
-				if after == "" && len(result.Content) == 0 && result.Bottom == "" {
-					if fb, ferr := fetchTweetSearchPage(ctx, q, rawQuery, product, after, cursor, true); ferr == nil && len(fb.Content) > 0 {
-						result = fb
-					}
-				}
-			}
+		if len(q.FromUser) > 0 || len(query.ParseFromUsers(q.Text, 1)) > 0 {
+			// Let the timeline cache apply from: queries to real profile posts.
+			return types.Timeline{}, types.ErrUnavailable
 		}
+		endpoint := graphCommunityLatest
+		if product == "Top" {
+			endpoint = graphCommunityTop
+		}
+		text := strings.Join(strings.Fields(strings.ReplaceAll(rawQuery, "include:nativeretweets", "")), " ")
+		js, err := communitySearch(ctx, endpoint, "rawQuery", text, cursor)
+		if err != nil {
+			return types.Timeline{}, err
+		}
+		result = parser.ParseGraphSearchTweets(js, after)
+		result.CommunityOnly = true
 	}
 	result.Query = q
 
@@ -751,53 +707,6 @@ func GraphTweetSearch(ctx context.Context, q types.Query, after string) (types.T
 		result.Content = nil
 	}
 	return result, nil
-}
-
-func fetchTweetSearchPage(ctx context.Context, q types.Query, rawQuery, product, after, cursor string,
-	community bool) (types.Timeline, error) {
-	var req apiReq
-	if community {
-		communityQuery := strings.Join(strings.Fields(strings.ReplaceAll(rawQuery, "include:nativeretweets", "")), " ")
-		vars := obj{
-			{"rawQuery", communityQuery},
-			{"count", 20},
-			{"withGrokTranslatedBio", true},
-		}
-		if cursor != "" {
-			vars = vars.with("cursor", cursor)
-		}
-		endpoint := graphCommunityLatest
-		if q.Kind == types.QueryTop {
-			endpoint = graphCommunityTop
-		}
-		req = gqlReq(endpoint, vars.String(), "")
-		req.search = true
-	} else {
-		vars := searchVars(rawQuery, product).with("withBirdwatchNotes", true)
-		if cursor != "" {
-			vars = vars.with("cursor", cursor)
-		}
-		req = searchTimelineReq(vars)
-	}
-	js, err := fetch(ctx, req)
-	if err != nil {
-		return types.Timeline{}, err
-	}
-	return parser.ParseGraphSearchTweets(js, after), nil
-}
-
-func productSearch(ctx context.Context, q types.Query, product, after string) (gjson.Result, error) {
-	vars := searchVars(q.Text, product)
-	if after != "" {
-		vars = vars.with("cursor", after)
-	}
-	return fetch(ctx, searchTimelineReq(vars))
-}
-
-func searchTimelineReq(vars obj) apiReq {
-	req := gqlReq(graphSearchTimeline, vars.String(), "")
-	req.search = true
-	return req
 }
 
 // GraphUserSearch fetches a page of users matching q.Text.
@@ -812,27 +721,16 @@ func GraphUserSearch(ctx context.Context, q types.Query, after string) (types.Re
 	if q.Text == "" {
 		return types.Result[types.User]{Query: q, Beginning: true}, nil
 	}
-	js, err := productSearch(ctx, q, "People", after)
-	if err != nil {
-		return types.Result[types.User]{}, err
+	res := types.Result[types.User]{Query: q, Beginning: after == ""}
+	handle := strings.TrimPrefix(strings.TrimSpace(q.Text), "@")
+	if after != "" || !handlePattern.MatchString(handle) {
+		return res, types.ErrUnavailable
 	}
-	res := parser.ParseGraphSearchUsers(js, after)
-	res.Query = q
-	return res, nil
-}
-
-// GraphListSearch fetches a page of lists matching q.Text.
-func GraphListSearch(ctx context.Context, q types.Query, after string) (types.Result[types.ListSearchResult], error) {
-	if q.Text == "" {
-		return types.Result[types.ListSearchResult]{Query: q, Beginning: true}, nil
+	u, err := GraphUser(ctx, handle)
+	if err == nil && u.ID != "" {
+		res.Content = []types.User{u}
 	}
-	js, err := productSearch(ctx, q, "Lists", after)
-	if err != nil {
-		return types.Result[types.ListSearchResult]{}, err
-	}
-	res := parser.ParseGraphSearchLists(js, after)
-	res.Query = q
-	return res, nil
+	return res, err
 }
 
 // PhotoRail fetches the recent photos shown on a profile.
@@ -840,71 +738,25 @@ func PhotoRail(ctx context.Context, id string) (types.PhotoRail, error) {
 	if id == "" {
 		return nil, nil
 	}
-	var rail types.PhotoRail
 	media, err := fxUserTimeline(ctx, id, "media", 16, "")
-	if !fxFailed(err) {
-		if err != nil {
-			return nil, err
-		}
-		for _, thread := range media.Content {
-			if photo := parser.ExtractGalleryPhoto(thread[0]); photo.URL != "" {
-				rail = append(rail, photo)
-			}
-		}
-	} else {
-		js, err := fetch(ctx, mediaURL(id, ""))
-		if err != nil {
-			return nil, err
-		}
-		rail = parser.ParseGraphPhotoRail(js)
+	if err != nil {
+		return nil, err
 	}
-	if len(rail) < 16 {
-		if profile, err := GraphUserTweets(ctx, id, types.TimelineTweets, "", false); err == nil {
-			seen := make(map[string]struct{}, len(rail))
-			for _, p := range rail {
-				seen[p.TweetID] = struct{}{}
-			}
-			for _, photo := range parser.ParseGraphPhotoRailFromTweets(profile.Tweets.Content) {
-				if len(rail) >= 16 {
-					break
-				}
-				if _, ok := seen[photo.TweetID]; !ok {
-					seen[photo.TweetID] = struct{}{}
-					rail = append(rail, photo)
-				}
-			}
-		}
-	}
-	return rail, nil
+	return parser.ParseGraphPhotoRailFromTweets(media.Content), nil
 }
 
-// GraphArticle fetches the article attached to tweet id.
+// GraphArticle fetches the rich text and media attached to a post.
 func GraphArticle(ctx context.Context, id string) (*types.Article, error) {
-	if id == "" {
+	if id == "" || !isDigits(id) {
 		return nil, nil
 	}
-	js, err := fetchRawJSON(ctx, gqlReq(graphTweetResultByRestId, format(articleVars, id), articleFieldToggles))
+	js, err := fxGet(ctx, "status", "status/"+id, nil, false)
 	if err != nil {
 		return nil, err
 	}
-	return parser.ParseGraphArticle(js), nil
-}
-
-// GraphTweetResults fetches several tweets at once.
-func GraphTweetResults(ctx context.Context, ids []string) ([]*types.Tweet, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	quoted := make([]string, len(ids))
-	for i, id := range ids {
-		quoted[i] = `"` + id + `"`
-	}
-	idsJSON := "[" + strings.Join(quoted, ",") + "]"
-	js, err := fetch(ctx, gqlReq(graphTweetResultsByRestIds, format(articleBatchVars, idsJSON), articleFieldToggles))
-	if err != nil {
-		return nil, err
-	}
-	return parser.ParseGraphTweetResults(js), nil
+	raw := js.Get("status")
+	t := parseFxTweet(raw)
+	return parser.ParseFxArticle(raw.Get("article"), t), nil
 }
 
 // noRedirectClient shares httpClient's connections but returns redirects

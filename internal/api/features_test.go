@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,19 +21,32 @@ import (
 )
 
 func TestProfileRSSEndpoints(t *testing.T) {
-	// ordinary profile RSS retains reposts
-	if e := userTweetsURL("123", "", true).cookie.endpoint; e != graphUserTweets {
-		t.Errorf("RSS tweets endpoint %s", e)
-	}
-	if e := userTweetsURL("123", "", false).cookie.endpoint; e != graphUserTweetsOriginals {
-		t.Errorf("tweets endpoint %s", e)
-	}
-	// with_replies RSS retains ordinary posts and replies
-	if e := userRepliesURL("123", "", true).cookie.endpoint; e != graphUserTweetsAndReplies {
-		t.Errorf("RSS replies endpoint %s", e)
-	}
-	if e := userRepliesURL("123", "", false).cookie.endpoint; e != graphUserReplies {
-		t.Errorf("replies endpoint %s", e)
+	addCookieSessions(t, 1)
+	for _, tc := range []struct {
+		kind types.TimelineKind
+		rss  bool
+		want string
+	}{
+		{types.TimelineTweets, false, "1"}, {types.TimelineTweets, true, "13"},
+		{types.TimelineReplies, false, "2"}, {types.TimelineReplies, true, "123"},
+		{types.TimelineReposts, false, "3"},
+	} {
+		var calls atomic.Int32
+		fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Host != "api.fxtwitter.com" || r.URL.Path != "/2/profile/id:123/statuses" || r.URL.Query().Get("with_replies") != "true" || r.URL.Query().Get("cursor") != "next+/" {
+				t.Errorf("unexpected request %s", r.URL)
+			}
+			w.Write([]byte(`{"code":200,"cursor":{"bottom":"b"},"results":[{"id":"1","author":{"id":"123"}},{"id":"7","author":{"id":"99"}},{"id":"2","author":{"id":"123"},"replying_to":{"status":"7"}},{"id":"3","author":{"id":"99"},"reposted_by":{"id":"123"}},{"id":"8","author":{"id":"99"},"replying_to":{"status":"2"}}]}`))
+		})
+		p, err := GraphUserTweets(t.Context(), "123", tc.kind, "next+/", tc.rss)
+		var got string
+		for _, thread := range p.Tweets.Content {
+			got += strconv.FormatInt(thread[0].ID, 10)
+		}
+		if err != nil || got != tc.want || p.Tweets.Beginning || p.Tweets.Bottom != "b" || calls.Load() != 1 {
+			t.Errorf("%+v: ids=%q, timeline=%+v calls=%d err=%v", tc, got, p.Tweets, calls.Load(), err)
+		}
 	}
 }
 
@@ -42,12 +56,11 @@ func TestTemplatesRenderValidJSON(t *testing.T) {
 	}
 	cursor := cursorParam(`a"},"x":{"`)
 	for name, vars := range map[string]string{
-		"tweetDetail":      format(tweetDetailVars, "1", cursor, "Relevance"),
-		"userTweets":       format(userTweetsVars, "1", cursor, "20"),
-		"userMedia":        format(userMediaVars, "1", "", "100"),
+		"reposts":          format(userRepostsVars, "1", cursor),
+		"articles":         format(userArticlesVars, "1", cursor),
+		"edits":            format(tweetEditHistoryVars, "1"),
 		"communityMembers": format(communityMembersVars, "1", "null"),
 		"communityHashtag": format(communityHashtagsVars, "1", cursor, "tag"),
-		"articleBatch":     format(articleBatchVars, `["1","2"]`),
 		"restId":           format(restIdVars, "1", cursor, "20"),
 	} {
 		js := gjson.Parse(vars)
@@ -55,11 +68,7 @@ func TestTemplatesRenderValidJSON(t *testing.T) {
 			t.Errorf("%s: %s", name, vars)
 		}
 	}
-	if got := format(tweetDetailVars, "1", "", "Recency"); !strings.HasPrefix(got, `{"focalTweetId":"1","referrer":"profile",`) ||
-		!strings.Contains(got, `"rankingMode":"Recency"`) {
-		t.Errorf("tweetDetailVars: %s", got)
-	}
-	if got := userURL(`a"b`).cookie.params[0].value; got != `{"screen_name":"a\"b","withGrokTranslatedBio":false}` {
+	if got := (obj{{"screen_name", `a"b`}}).String(); got != `{"screen_name":"a\"b"}` {
 		t.Errorf("user variables: %s", got)
 	}
 }
@@ -220,6 +229,13 @@ func TestTrendsServeStaleAndCap(t *testing.T) {
 
 func TestFetchTrends(t *testing.T) {
 	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "api.fxtwitter.com" {
+			if r.URL.Path != "/2/trends" {
+				t.Errorf("unexpected fx path %s", r.URL)
+			}
+			w.WriteHeader(503)
+			return
+		}
 		if r.Host != "api.twitter.com" || r.URL.Path != "/1.1/trends/place.json" || r.URL.RawQuery != "id=1" ||
 			r.Header.Get("Authorization") != bearerToken {
 			t.Errorf("request %s %s %v", r.Host, r.URL, r.Header)
@@ -289,14 +305,19 @@ func TestMediaSearchRequests(t *testing.T) {
 					return
 				}
 				vars := gjson.Parse(params.Get("variables"))
-				if !strings.HasSuffix(r.URL.Path, "/SearchTimeline") || vars.Get("rawQuery").String() != tt.rawQuery ||
-					vars.Get("product").String() != tt.product || vars.Get("cursor").String() != "page2" {
+				if !strings.HasSuffix(r.URL.Path, "/GlobalCommunitiesLatestPostSearchTimeline") || vars.Get("rawQuery").String() != strings.Join(strings.Fields(strings.ReplaceAll(tt.rawQuery, "include:nativeretweets", "")), " ") || vars.Get("cursor").String() != "page2" {
 					t.Errorf("unexpected fallback search: %s %s", r.URL.Path, vars.Raw)
 				}
 				w.Write([]byte(`{"data":{}}`))
 			})
 			tl, err := GraphTweetSearch(context.Background(), tt.q, "page2")
-			if err != nil || calls.Load() != 2 || tl.Query.View != tt.q.View {
+			if len(tt.q.FromUser) > 0 {
+				if !errors.Is(err, types.ErrUnavailable) || calls.Load() != 1 {
+					t.Fatalf("expected local profile fallback, got %d requests and %v", calls.Load(), err)
+				}
+				return
+			}
+			if err != nil || calls.Load() != 2 || tl.Query.View != tt.q.View || !tl.CommunityOnly {
 				t.Fatalf("calls = %d, view = %q, err = %v", calls.Load(), tl.Query.View, err)
 			}
 		})
