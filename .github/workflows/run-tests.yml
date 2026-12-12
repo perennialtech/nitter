@@ -73,25 +73,19 @@ jobs:
           name: nitter-linux-${{ github.sha }}
           path: .
 
-      - name: Test fork commit tracker
-        run: python3 -m unittest discover -s tests -p test_track_fork_commits.py -v
-
-      - name: Test local pages and Catppuccin themes
+      - name: Test local pages, themes, socket cleanup and fork tracking
         run: |
           chmod +x ./nitter
           cp nitter.example.conf nitter.conf
           : > sessions.jsonl
           echo '127.0.0.1 pbs.twimg.com' | sudo tee -a /etc/hosts >/dev/null
           ./nitter > nitter.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          NITTER_TEST_URL=http://127.0.0.1:8080 NITTER_TEST_PID="$server_pid" \
-            python3 -m unittest discover -s tests -p test_fork_smoke.py -v \
-            || { cat nitter.log; exit 1; }
-          NITTER_TEST_URL=http://127.0.0.1:8080 NITTER_TEST_PID="$server_pid" \
-            python3 -m unittest discover -s tests -p test_media_socket_cleanup.py -v \
-            || { cat nitter.log; exit 1; }
-          python3 tests/test_api_resource_cleanup.py -v
+          export NITTER_TEST_PID=$! NITTER_TEST_URL=http://127.0.0.1:8080
+          trap 'kill "$NITTER_TEST_PID" 2>/dev/null || true' EXIT
+          cd tests
+          python3 -m unittest -v test_track_fork_commits test_fork_smoke \
+            test_media_socket_cleanup test_api_resource_cleanup \
+            || { cat ../nitter.log; exit 1; }
 
   integration-test:
     needs: [build-test, integration-config]
@@ -128,11 +122,10 @@ jobs:
         env:
           SESSIONS: ${{ secrets.SESSIONS }}
         run: |
-          cp nitter.example.conf nitter.conf
-          sed -i 's/enableDebug = false/enableDebug = true/g' nitter.conf
-          sed -i 's/maxRetries = 1/maxRetries = 3/g' nitter.conf
-          sed -i 's/hostname = "nitter.net"/hostname = "localhost:8080"/g' nitter.conf
-
+          sed -e 's/^enableDebug = false/enableDebug = true/' \
+              -e 's/^maxRetries = 1/maxRetries = 3/' \
+              -e 's/^hostname = "nitter.net"/hostname = "localhost:8080"/' \
+              nitter.example.conf > nitter.conf
           printf '%s\n' "$SESSIONS" > ./sessions.jsonl
 
       - name: Run Tests
