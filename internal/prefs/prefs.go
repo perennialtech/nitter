@@ -85,9 +85,6 @@ var Categories = []Category{
 		checkbox("autoTranslate", false, "Auto translate tweets if available").withDoc(
 			"Shows translations without clicking \"See translation\". Not offered with guestAuth."),
 		checkbox("squareAvatars", false, "Square profile pictures"),
-		checkbox("guestSearchFallback", true, "Use search for timelines as guest (turn off for shadowbanned accounts)").withDoc(
-			"Only applies with guestAuth: profile tweets come from a search for the " +
-				"user's tweets instead of their timeline."),
 	}},
 	{"Media", []Pref{
 		checkbox("mp4Playback", true, "Enable mp4 video playback (only for gifs)"),
@@ -142,7 +139,6 @@ type Prefs struct {
 	HideCommunityNotes  bool
 	AutoTranslate       bool
 	SquareAvatars       bool
-	GuestSearchFallback bool
 	Mp4Playback         bool
 	HlsPlayback         bool
 	ProxyVideos         bool
@@ -194,8 +190,6 @@ func (p *Prefs) field(name string) any {
 		return &p.AutoTranslate
 	case "squareAvatars":
 		return &p.SquareAvatars
-	case "guestSearchFallback":
-		return &p.GuestSearchFallback
 	case "mp4Playback":
 		return &p.Mp4Playback
 	case "hlsPlayback":

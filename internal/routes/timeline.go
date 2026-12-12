@@ -12,7 +12,6 @@ import (
 	"github.com/perennialtech/nitter/internal/api"
 	"github.com/perennialtech/nitter/internal/cache"
 	"github.com/perennialtech/nitter/internal/config"
-	"github.com/perennialtech/nitter/internal/flags"
 	"github.com/perennialtech/nitter/internal/formatters"
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/query"
@@ -115,7 +114,7 @@ func searchTweets(ctx context.Context, q types.Query, after string) (types.Timel
 	}
 
 	tl, err := cache.TweetSearch(ctx, q, after)
-	if err != nil && (errors.Is(err, types.ErrNoSessions) || errors.Is(err, types.ErrRateLimited)) && len(names) > 0 {
+	if err != nil && (errors.Is(err, types.ErrNoSessions) || errors.Is(err, types.ErrRateLimited) || errors.Is(err, types.ErrUnavailable)) && len(names) > 0 {
 		fb, ferr := cache.MultiUserTimeline(ctx, q, names, cache.TimelineKindFor(q), "")
 		if ferr == nil {
 			fb.Query.Text = q.Text
@@ -128,7 +127,7 @@ func searchTweets(ctx context.Context, q types.Query, after string) (types.Timel
 	return tl, err
 }
 
-func fetchProfile(ctx context.Context, after string, q types.Query, p *prefs.Prefs,
+func fetchProfile(ctx context.Context, after string, q types.Query,
 	skipRail, rss, emptyTweets bool) (types.Profile, error) {
 	name := q.FromUser[0]
 	userID, err := cache.UserID(ctx, name)
@@ -165,31 +164,22 @@ func fetchProfile(ctx context.Context, after string, q types.Query, p *prefs.Pre
 	}
 
 	var (
-		g       group
+		g       sync.WaitGroup
 		profile types.Profile
 		rail    types.PhotoRail
 	)
 	if !skipRail && q.Kind != types.QueryMedia {
-		g.go_(func() (err error) { rail, err = cache.PhotoRail(ctx, userID); return })
+		g.Go(func() { rail, _ = cache.PhotoRail(ctx, userID) })
 	}
-	useGuestSearch := flags.GuestAuth && !rss
 	search := func(q types.Query) (types.Profile, error) {
 		tl, err := searchTweets(ctx, q, after)
 		return types.Profile{Tweets: tl}, err
 	}
 	switch q.Kind {
 	case types.QueryPosts:
-		if useGuestSearch && p.GuestSearchFallback {
-			profile, err = search(q)
-		} else {
-			profile, err = cache.UserTweets(ctx, userID, types.TimelineTweets, after, rss)
-		}
+		profile, err = cache.UserTweets(ctx, userID, types.TimelineTweets, after, rss)
 	case types.QueryReplies:
-		if useGuestSearch {
-			profile, err = search(q)
-		} else {
-			profile, err = cache.UserTweets(ctx, userID, types.TimelineReplies, after, rss)
-		}
+		profile, err = cache.UserTweets(ctx, userID, types.TimelineReplies, after, rss)
 	case types.QueryMedia:
 		if !q.ProfileMedia || query.MediaLinkTerm(q) != "" {
 			profile, err = search(q)
@@ -197,12 +187,7 @@ func fetchProfile(ctx context.Context, after string, q types.Query, p *prefs.Pre
 			profile, err = cache.UserMediaTimeline(ctx, userID, name, q, after)
 		}
 	case types.QueryArticles:
-		if flags.GuestAuth {
-			profile, err = search(types.Query{Kind: types.QueryPosts, FromUser: q.FromUser,
-				Text: "url:x.com/i/article/"})
-		} else {
-			profile, err = cache.UserTweets(ctx, userID, types.TimelineArticles, after, false)
-		}
+		profile, err = cache.UserTweets(ctx, userID, types.TimelineArticles, after, rss)
 	case types.QueryReposts:
 		profile, err = cache.UserTweets(ctx, userID, types.TimelineReposts, after, false)
 	default:
@@ -212,9 +197,7 @@ func fetchProfile(ctx context.Context, after string, q types.Query, p *prefs.Pre
 			profile, err = search(q)
 		}
 	}
-	if gerr := g.wait(); err == nil && !profile.User.Protected {
-		err = gerr
-	}
+	g.Wait()
 	if err != nil {
 		return types.Profile{}, err
 	}
@@ -249,7 +232,7 @@ func (c *ctx) showTimeline(q types.Query, rss, after string, emptyTweets bool) (
 		return views.RenderMain(html, c.r, c.s.cfg, p, views.PageOpts{TitleText: "Multi", RSS: rss}), nil
 	}
 
-	profile, err := fetchProfile(c.r.Context(), after, q, p, false, false, emptyTweets)
+	profile, err := fetchProfile(c.r.Context(), after, q, false, false, emptyTweets)
 	if err != nil {
 		return "", err
 	}
@@ -392,7 +375,7 @@ func (s *Server) timelineRoutes() {
 				tl.Beginning = true
 				return c.html(http.StatusOK, string(views.RenderTweetSearch(tl, p, c.fullPath(), nil)))
 			}
-			profile, err := fetchProfile(c.r.Context(), after, q, p, true, false, false)
+			profile, err := fetchProfile(c.r.Context(), after, q, true, false, false)
 			if err != nil {
 				return err
 			}

@@ -58,8 +58,8 @@ func (s *Server) searchRoutes() {
 			}
 		case "user":
 			sq.Kind = types.QueryUsers
-		case "list":
-			sq.Kind = types.QueryLists
+		case "list", "lists":
+			return c.fail(http.StatusNotFound, "List search is unavailable.")
 		}
 		// media searches support view modes, defaulting like /user/media
 		if sq.Kind == types.QueryMedia {
@@ -97,12 +97,6 @@ func (s *Server) searchRoutes() {
 			}
 			return c.page(views.RenderTweetSearch(tweets, p, c.fullPath(), nil),
 				views.PageOpts{TitleText: title, RSS: rss})
-		case types.QueryLists:
-			lists, err := api.GraphListSearch(ctx, sq, c.cursor())
-			if err != nil {
-				return err
-			}
-			return c.page(views.RenderListSearch(lists, p, c.fullPath()), views.PageOpts{TitleText: title})
 		}
 		return c.fail(http.StatusNotFound, "Invalid search")
 	})

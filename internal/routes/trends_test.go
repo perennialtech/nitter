@@ -59,24 +59,6 @@ func TestTrendsPages(t *testing.T) {
 				"article":{"title":"Example story","article_text":{"text":"A <summary>"}},
 				"post_timelines":[{"label":"Top","post_timeline":{"id":"top"}},{"label":"Latest","post_timeline":{"id":"latest+/="}}]
 			}}}}}`)
-		case strings.HasSuffix(r.URL.Path, "/GenericTimelineById"):
-			cursor, timeline := v.Get("cursor").String(), v.Get("timelineId").String()
-			switch {
-			case (timeline == "top" || timeline == "latest+/=") && cursor == "":
-				io.WriteString(w, `{"data":{"timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[
-					{"entryId":"tweet-1","content":{"itemContent":{"tweet_results":{"result":{"rest_id":"1","details":{"full_text":"Story post","display_text_range":[0,10]}}}}}},
-					{"entryId":"cursor-bottom-1","content":{"value":"posts+/="}}
-				]}]}}}}`)
-			case timeline == "latest+/=" && cursor == "posts+/=":
-				io.WriteString(w, `{"data":{"timeline":{"timeline":{"instructions":[{"type":"TimelineReplaceEntry",
-					"entry_id_to_replace":"cursor-bottom-1","entry":{"content":{"value":"posts+/="}}
-				}]}}}}`)
-			case timeline == "VGltZWxpbmU6CgCaAAAAAAAAA+cA":
-				io.WriteString(w, `{"data":{"timeline":{"timeline":{"instructions":[]}}}}`)
-			default:
-				t.Errorf("post timeline = %q, cursor = %q", timeline, cursor)
-				w.WriteHeader(http.StatusBadRequest)
-			}
 		default:
 			t.Errorf("unexpected upstream request %s", r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -155,15 +137,12 @@ func TestTrendsPages(t *testing.T) {
 		t.Fatalf("first news page fetched %d times, want one failed fetch and one cached success", got)
 	}
 
-	get("/i/trending/123?timeline=invalid", http.StatusOK, "Example story", "A &lt;summary&gt;", "Story post")
-	get("/i/trending/123?timeline=latest%2B%2F%3D", http.StatusOK, `href="?timeline=latest%2B%2F%3D&amp;cursor=posts%2B%2F%3D"`)
-	get("/i/trending/123?timeline=latest%2B%2F%3D&cursor=posts%2B%2F%3D", http.StatusOK,
-		`href="/i/trending/123?timeline=latest%2B%2F%3D">Load newest`, "No more items")
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/trending/123/new", nil))
-	if target := w.Header().Get("Location"); w.Code != http.StatusSeeOther || target != "/i/trending/123?timeline=latest%2B%2F%3D" {
-		t.Errorf("latest redirect: %d to %q", w.Code, target)
+	for _, path := range []string{"/i/trending/123?timeline=invalid", "/i/trending/123?timeline=latest%2B%2F%3D", "/i/trending/123?cursor=posts"} {
+		if body := get(path, http.StatusOK, "Example story", "A &lt;summary&gt;"); strings.Contains(body, "href=\"?timeline=") {
+			t.Fatal("unsupported story post timeline advertised")
+		}
 	}
+	get("/i/trending/123/new", http.StatusNotFound)
 	if got := details.Load(); got != 1 {
 		t.Fatalf("story detail fetched %d times, want 1", got)
 	}

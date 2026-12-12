@@ -10,7 +10,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,10 +29,11 @@ const (
 	fxRequestsPerMinute = 1000
 )
 
-// fxError is a failed FxTwitter call; callers fall back to the sessions.
+// fxError identifies a failed FxTwitter call for endpoints with a fallback.
 type fxError struct{ msg string }
 
 func (e *fxError) Error() string { return e.msg }
+func (e *fxError) Unwrap() error { return types.ErrUnavailable }
 
 var fxRate struct {
 	sync.Mutex
@@ -46,14 +46,12 @@ func newFxError(label, outcome, msg string) error {
 	return &fxError{"FxTwitter " + label + ": " + msg}
 }
 
-// fxFailed reports whether err is an FxTwitter failure the caller should
-// answer by falling back to the account sessions, and logs it.
 func fxFailed(err error) bool {
 	var fx *fxError
 	if !errors.As(err, &fx) {
 		return false
 	}
-	log.Printf("[fx] %s, falling back to sessions", fx.msg)
+	log.Printf("[fx] %s", fx.msg)
 	return true
 }
 
@@ -341,6 +339,12 @@ func parseFxTweet(js gjson.Result) *types.Tweet {
 		t.Note = parser.ExpandFxNote(note)
 	}
 
+	if tr := js.Get("translation"); notNull(tr) {
+		t.Translation = parser.ExpandGrokTranslation(getStr(tr.Get("text")), nil)
+		t.TransLang = getStr(tr.Get("source_lang"))
+		t.TransTarget = getStr(tr.Get("target_lang"))
+		t.Translatable = t.Translation != ""
+	}
 	article := js.Get("article")
 	hasArticle := getStr(article.Get("title")) != ""
 	if hasArticle {
@@ -407,7 +411,10 @@ func pageParams(count int, after string) []param {
 
 // fxUser fetches a profile. handle is a username, or "id:<rest_id>".
 func fxUser(ctx context.Context, handle string) (types.User, error) {
-	js, err := fxGet(ctx, "profile", "profile/"+url.QueryEscape(handle), nil, true)
+	if !handlePattern.MatchString(handle) && !(strings.HasPrefix(handle, "id:") && isDigits(handle[3:])) {
+		return types.User{}, nil
+	}
+	js, err := fxGet(ctx, "profile", "profile/"+handle, nil, true)
 	if err != nil {
 		return types.User{}, err
 	}
@@ -415,11 +422,13 @@ func fxUser(ctx context.Context, handle string) (types.User, error) {
 		if getStr(js.Get("reason")) == "suspended" {
 			return types.User{Suspended: true}, nil
 		}
-		// FxTwitter also answers 404 for some existing accounts, depending on
-		// the address asking, so only the sessions can say a user doesn't exist.
 		return types.User{}, &fxError{"FxTwitter profile: 404 Not Found"}
 	}
-	return parseFxUser(js.Get("user")), nil
+	u := parseFxUser(js.Get("user"))
+	if u.ID == "" || !isDigits(u.ID) || !handlePattern.MatchString(u.Username) {
+		return types.User{}, &fxError{"FxTwitter profile: missing user"}
+	}
+	return u, nil
 }
 
 // fxUserTimeline fetches a profile tab, "statuses" or "media".
@@ -430,7 +439,14 @@ func fxUserTimeline(ctx context.Context, userID, tab string, count int, after st
 	if err != nil {
 		return types.Timeline{}, err
 	}
-	return parseFxTimeline(js, after), nil
+	if !js.Get("results").IsArray() {
+		return types.Timeline{}, &fxError{"FxTwitter: missing results"}
+	}
+	// Replies include parent posts from other accounts. Only the author
+	// or the reposter belongs on this profile and in its RSS feeds.
+	tl := parseFxTimeline(js, after)
+	tl.Content = slices.DeleteFunc(tl.Content, func(thread types.Tweets) bool { return thread[0].User.ID != userID })
+	return tl, nil
 }
 
 // fxSearch searches posts. feed is "latest", "top" or "media".
@@ -439,6 +455,9 @@ func fxSearch(ctx context.Context, query, feed string, count int, after string) 
 		append([]param{{"q", query}, {"feed", feed}}, pageParams(count, after)...), false)
 	if err != nil {
 		return types.Timeline{}, err
+	}
+	if !js.Get("results").IsArray() {
+		return types.Timeline{}, &fxError{"FxTwitter: missing results"}
 	}
 	return parseFxTimeline(js, after), nil
 }
@@ -456,6 +475,9 @@ func fxUserSearch(ctx context.Context, query string, count int, after string) (t
 // QueryFollowing.
 func fxConnections(ctx context.Context, userID string, kind types.QueryKind, count int,
 	after string) (types.Result[types.User], error) {
+	if userID == "" {
+		return types.Result[types.User]{}, nil
+	}
 	tab := string(kind)
 	js, err := fxGet(ctx, "profile/"+tab, "profile/id:"+userID+"/"+tab, pageParams(count, after), false)
 	if err != nil {

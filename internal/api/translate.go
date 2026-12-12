@@ -199,12 +199,17 @@ func TranslateTweet(ctx context.Context, tweet *types.Tweet) {
 		return
 	}
 
-	trans, err := TweetTranslation(ctx, strconv.FormatInt(tweet.ID, 10))
+	lang := flags.OnDemandTranslationLang
+	if lang == "" {
+		lang = "en"
+	}
+	js, err := fxGet(ctx, "status", "status/"+strconv.FormatInt(tweet.ID, 10), []param{{"lang", lang}}, false)
 	if err != nil {
 		log.Printf("Translation fetch failed for %d: %v", tweet.ID, err)
 		return
 	}
-	if trans == nil {
+	trans := parseFxTweet(js.Get("status"))
+	if trans.ID == 0 {
 		return
 	}
 	if trans.Translation != "" {

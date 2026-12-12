@@ -66,8 +66,7 @@ func (n *node) render(b *strings.Builder) {
 	b.WriteString("</" + n.tag + ">")
 }
 
-func renderAtomicParagraph(par types.ArticleParagraph, a *types.Article, tweets map[int64]*types.Tweet,
-	path string, p *prefs.Prefs) template.HTML {
+func renderAtomicParagraph(par types.ArticleParagraph, a *types.Article, p *prefs.Prefs) template.HTML {
 	if len(par.EntityRanges) == 0 {
 		return ""
 	}
@@ -90,9 +89,8 @@ func renderAtomicParagraph(par types.ArticleParagraph, a *types.Article, tweets 
 		}
 		return exec("articleMedia", map[string]any{"Items": items, "Caption": entity.Caption, "P": p})
 	case "TWEET":
-		id, _ := strconv.ParseInt(entity.TweetID, 10, 64)
-		if t := tweets[id]; t != nil {
-			return RenderTweet(t, p, path, TweetOpts{})
+		if id, err := strconv.ParseInt(entity.TweetID, 10, 64); err == nil && id > 0 {
+			return exec("articlePostLink", id)
 		}
 	case "MARKDOWN":
 		content := entity.Markdown
@@ -261,10 +259,8 @@ func renderTextParagraph(par types.ArticleParagraph, a *types.Article) *node {
 	return result
 }
 
-// RenderArticle renders an X article. tweets holds the tweets the article
-// embeds, by ID; tweetID is the article's own tweet.
-func RenderArticle(a *types.Article, tweets map[int64]*types.Tweet, path string, p *prefs.Prefs,
-	tweetID string) template.HTML {
+// RenderArticle renders an X article with links to referenced posts.
+func RenderArticle(a *types.Article, p *prefs.Prefs, tweetID string) template.HTML {
 	author := a.User
 	var stats template.HTML
 	if !p.HideTweetStats {
@@ -283,7 +279,7 @@ func RenderArticle(a *types.Article, tweets map[int64]*types.Tweet, path string,
 		}
 		switch {
 		case par.Kind == "atomic":
-			body.add(&node{html: renderAtomicParagraph(par, a, tweets, path, p)})
+			body.add(&node{html: renderAtomicParagraph(par, a, p)})
 		case isListItem:
 			if par.Kind != listKind {
 				if list != nil {

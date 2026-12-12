@@ -149,9 +149,7 @@ var Options = []Option{
 	rssFeed("enableRSSSearch", func(c *Config) *bool { return &c.EnableRSSSearch }, "/search/rss and /<user>/search/rss"),
 	rssFeed("enableRSSList", func(c *Config) *bool { return &c.EnableRSSList }, "/i/lists/<id>/rss and /<user>/lists/<slug>/rss"),
 	boolean("Config", "enableRSSCommunityNotes", func(c *Config) *bool { return &c.EnableRSSCommunityNotes }, true,
-		"Serve the RSS feeds at /i/communitynotes/rss and "+
-			"/i/communitynotes/new/rss. When off, or with guestAuth, they answer "+
-			"403 and aren't linked."),
+		"Serve the feed at /i/communitynotes/rss. When off or with guestAuth, it returns 403."),
 	boolean("Config", "enableTrends", func(c *Config) *bool { return &c.EnableTrends }, false,
 		"Show a panel of trending topics with two tabs on the homepage. Trends "+
 			"are fetched without using a session."),

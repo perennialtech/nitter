@@ -468,10 +468,13 @@ func TestTimelineSelectors(t *testing.T) {
 		".thread-line .more-replies-thread", ".thread-last",
 		`.tab-item a[href="?f=top&q=nasa"]`, `.tab-item a[href="?f=media&q=nasa"]`,
 		`.tab-item a[href="?f=tweets&q=nasa"]`, `.tab-item a[href="?f=users&q=nasa"]`,
-		`.tab-item a[href="?f=lists&q=nasa"]`, `.search-field input[name="f"][value="tweets"]`,
+		`.search-field input[name="f"][value="tweets"]`,
 		`.show-more a[href="?f=tweets&q=nasa&cursor=abc"]`, ".tab .tab-item.active a",
 	)
 
+	if len(queryAll(doc, `.tab-item a[href="?f=lists&q=nasa"]`)) != 0 {
+		t.Fatal("unsupported list search advertised")
+	}
 	tl.Content = nil
 	requireSel(t, parse(t, RenderTimelineTweets(tl, &p, "/search", nil)), ".timeline-end")
 	tl.Beginning = true
@@ -531,7 +534,7 @@ func TestPages(t *testing.T) {
 		}
 	}
 	flags.GuestAuth = true
-	if !strings.Contains(string(RenderPreferences(&p, "/", nil, "")), "guestSearchFallback") {
+	if strings.Contains(string(RenderPreferences(&p, "/", nil, "")), "guestSearchFallback") {
 		t.Error("guest mode shows guestSearchFallback")
 	}
 	flags.GuestAuth = false
@@ -578,7 +581,7 @@ func TestOtherViews(t *testing.T) {
 		}}, &p, "/i/birdwatch/t/1", false),
 		"history":  RenderBirdwatchHistory(types.BirdwatchHistory{Alias: "a", Bottom: "c d"}),
 		"trends":   RenderHomeBody("US", []types.Trend{{Name: "#go", SearchQuery: "#go lang", TweetVolume: -1}}, "World", nil, RenderSearch(), &p),
-		"lists":    RenderListSearch(types.Result[types.ListSearchResult]{Content: []types.ListSearchResult{{List: types.List{ID: "1", Name: "L", Members: 1200}, FollowersContext: "65 followers including @jack", Facepiles: []string{"https://pbs.twimg.com/f.jpg"}}}}, &p, "/search"),
+		"lists":    RenderTimelineLists(types.Result[types.ListSearchResult]{Content: []types.ListSearchResult{{List: types.List{ID: "1", Name: "L", Members: 1200}, FollowersContext: "65 followers including @jack", Facepiles: []string{"https://pbs.twimg.com/f.jpg"}}}}, &p, "/search"),
 		"users":    RenderUserList(nimUser(), types.UsersTimeline{Beginning: true, Content: []types.User{nimUser()}, Bottom: "x"}, &p, "/nim_lang/followers", "Followers"),
 		"edits":    RenderEditHistory(types.EditHistory{Latest: richTweet(), History: types.Tweets{richTweet()}}, &p, "/"),
 		"error":    RenderError("<b>boom</b>"),
@@ -597,7 +600,7 @@ func TestOtherViews(t *testing.T) {
 		!strings.Contains(s, `href="/search?q=%23go+lang"`) {
 		t.Errorf("trend link:\n%s", s)
 	}
-	if s := string(RenderListSearch(types.Result[types.ListSearchResult]{Content: []types.ListSearchResult{{List: types.List{ID: "1"}, FollowersContext: "65 followers including @jack", Facepiles: []string{"f"}}}}, &p, "")); !strings.Contains(s, `<a class="facepile-link" href="/jack">`) {
+	if s := string(RenderTimelineLists(types.Result[types.ListSearchResult]{Content: []types.ListSearchResult{{List: types.List{ID: "1"}, FollowersContext: "65 followers including @jack", Facepiles: []string{"f"}}}}, &p, "")); !strings.Contains(s, `<a class="facepile-link" href="/jack">`) {
 		t.Errorf("facepile link:\n%s", s)
 	}
 }
@@ -620,7 +623,7 @@ func TestArticle(t *testing.T) {
 			2: {Kind: "DIVIDER"},
 		},
 	}
-	s := string(RenderArticle(a, nil, "/i/article/1", &p, "1"))
+	s := string(RenderArticle(a, &p, "1"))
 	for _, want := range []string{
 		`<a href="/nim_lang">@nim_lang</a>`, `<a href="/nim_lang/status/1">link</a>`, ` &amp; <strong>bold</strong>`,
 		`<ul><li>one</li><li>two</li></ul>`, `<hr class="article-divider">`,
@@ -675,7 +678,7 @@ func TestDirectMediaAndVideoPreload(t *testing.T) {
 		Entities:   map[int]types.ArticleEntity{1: {Kind: "MEDIA", MediaIDs: []string{"1"}}},
 		Media:      map[string]types.ArticleMedia{"1": {Kind: "ApiVideo", URL: "https://video.twimg.com/article.mp4"}},
 	}
-	requireSel(t, parse(t, RenderArticle(a, nil, "/i/article/1", &p, "1")),
+	requireSel(t, parse(t, RenderArticle(a, &p, "1")),
 		`video[controls=""][preload="none"][src="https://video.twimg.com/article.mp4"]`)
 }
 
@@ -725,7 +728,7 @@ func TestRSS(t *testing.T) {
 	feeds := map[string]string{
 		"timeline": RenderTimelineRss(profile, cfg, &p, false),
 		"list":     RenderListRss(profile.Tweets.Content, types.List{ID: "1", Name: "L & M", Username: "o"}, cfg, &p),
-		"notes":    RenderCommunityNotesRss(profile.Tweets.Content, "new", cfg, &p, false),
+		"notes":    RenderCommunityNotesRss(profile.Tweets.Content, cfg, &p, false),
 		"search":   RenderSearchRss(profile.Tweets.Content, `"q" & r`, "", cfg, &p),
 		"open":     GenerateOpenSearchXML("Nitter", "nitter.net", "https://nitter.net/search?q="),
 	}
@@ -745,7 +748,7 @@ func TestRSS(t *testing.T) {
 	for name, desc := range map[string]string{
 		"timeline": "@jack",
 		"list":     "L & M by @o",
-		"notes":    "Community Notes (New)",
+		"notes":    "Community Notes (Rated Helpful)",
 		"search":   `Search ""q" & r"`,
 	} {
 		var feed struct {
@@ -821,13 +824,13 @@ func TestTranslatedCommunityNotesRss(t *testing.T) {
 	}
 	tweets := []types.Tweets{{post}}
 	for _, tt := range []struct {
-		name, tab, suffix, title string
-		translated               bool
-		body                     []string
+		name, suffix, title string
+		translated          bool
+		body                []string
 	}{
-		{"original", "helpful", "/i/communitynotes/rss", "Original post", false,
+		{"original", "/i/communitynotes/rss", "Original post", false,
 			[]string{"Original post", "Original note", "Original quoted note", "Untranslated quote"}},
-		{"translated", "new", "/i/communitynotes/new/rss?tr=1", "Translated & checked", true,
+		{"translated", "/i/communitynotes/rss?tr=1", "Translated & checked", true,
 			[]string{"Translated &amp; checked", "Translated note", "Translated quoted note", "Untranslated quote"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -842,7 +845,7 @@ func TestTranslatedCommunityNotesRss(t *testing.T) {
 					} `xml:"item"`
 				} `xml:"channel"`
 			}
-			rss := RenderCommunityNotesRss(tweets, tt.tab, cfg, &p, tt.translated)
+			rss := RenderCommunityNotesRss(tweets, cfg, &p, tt.translated)
 			if err := xml.Unmarshal([]byte(rss), &feed); err != nil {
 				t.Fatal(err)
 			}
@@ -948,9 +951,8 @@ func TestBlankSearchAndTerminalFooter(t *testing.T) {
 	if html := string(RenderUserSearch(blankUsers, &p)); strings.Contains(html, "timeline-none") {
 		t.Fatalf("blank user search should not render No items found:\n%s", html)
 	}
-	blankLists := types.Result[types.ListSearchResult]{Beginning: true, Query: types.Query{Kind: types.QueryLists}}
-	if html := string(RenderListSearch(blankLists, &p, "/search")); strings.Contains(html, "timeline-none") {
-		t.Fatalf("blank list search should not render No items found:\n%s", html)
+	if strings.Contains(string(RenderSearchTabs(types.Query{Kind: types.QueryTweets})), "f=lists") {
+		t.Fatal("unsupported list search tab")
 	}
 
 	terminal := types.Timeline{

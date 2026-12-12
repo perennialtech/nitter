@@ -44,6 +44,24 @@ type trendsFetcher func(ctx context.Context, woeid int) []types.Trend
 // The endpoint needs no account or guest session, so it bypasses the pool
 // rather than spending a request from it.
 func fetchTrendsUncached(ctx context.Context, woeid int) []types.Trend {
+	// FxTwitter offers global trends without geographic selection.
+	if woeid == 1 {
+		js, err := fxGet(ctx, "trends", "trends", []param{{"count", "50"}}, false)
+		if err == nil {
+			var trends []types.Trend
+			for _, entry := range items(js.Get("trends")) {
+				if name := getStr(entry.Get("name")); name != "" {
+					trends = append(trends, types.Trend{Name: name, SearchQuery: name, TweetVolume: -1})
+				}
+			}
+			if len(trends) > 0 {
+				return trends
+			}
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
 	h := http.Header{}
 	h.Set("authorization", bearerToken)
 	h.Set("accept", "*/*")

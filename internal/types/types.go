@@ -11,6 +11,7 @@ import (
 
 // Errors that routes map to specific error pages.
 var (
+	ErrUnavailable = errors.New("upstream unavailable")
 	ErrRateLimited = errors.New("rate limited")
 	ErrNoSessions  = errors.New("no sessions available")
 	ErrInternal    = errors.New("internal error")
@@ -42,6 +43,7 @@ const (
 	ErrInvalidParam        ErrorCode = 47
 	ErrUserNotFound        ErrorCode = 50
 	ErrSuspended           ErrorCode = 63
+	ErrSessionSuspended    ErrorCode = 64
 	ErrRateLimitedCode     ErrorCode = 88
 	ErrExpiredToken        ErrorCode = 89
 	ErrListIdOrSlug        ErrorCode = 112
@@ -486,12 +488,13 @@ type Tweet struct {
 type Tweets []*Tweet
 
 type Result[T any] struct {
-	Content   []T
-	Top       string
-	Bottom    string
-	Beginning bool
-	Failed    bool
-	Query     Query
+	CommunityOnly bool
+	Content       []T
+	Top           string
+	Bottom        string
+	Beginning     bool
+	Failed        bool
+	Query         Query
 }
 
 type Chain struct {

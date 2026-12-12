@@ -192,15 +192,17 @@ func Username(ctx context.Context, userID string) (string, error) {
 	})
 }
 
+var fetchUserTweets = api.GraphUserTweets
+
 // UserTweets returns a profile timeline page. Web and RSS requests can use
 // different upstream timelines, so they have separate cache entries.
 func UserTweets(ctx context.Context, id string, kind types.TimelineKind, cursor string, rss bool) (types.Profile, error) {
 	if userTweetsCacheTime <= 0 || id == "" {
-		return api.GraphUserTweets(ctx, id, kind, cursor, rss)
+		return fetchUserTweets(ctx, id, kind, cursor, rss)
 	}
 	key := fmt.Sprintf("ut:%d:%t:%q:%s", kind, rss, id, cursor)
 	return cached(ctx, key, func() (types.Profile, time.Duration, error) {
-		profile, err := api.GraphUserTweets(ctx, id, kind, cursor, rss)
+		profile, err := fetchUserTweets(ctx, id, kind, cursor, rss)
 		tweets := profile.Tweets
 		if profile.User.Protected || (len(tweets.Content) == 0 && tweets.Bottom == "" && profile.Pinned == nil) {
 			return profile, 0, err
@@ -269,7 +271,11 @@ func AccountInfo(ctx context.Context, username string, fetch bool) (types.Accoun
 		return info, nil
 	}
 	return cached(ctx, key, func() (types.AccountInfo, time.Duration, error) {
-		info, err := api.AboutAccount(ctx, username)
+		u, err := User(ctx, username, true)
+		if err != nil {
+			return types.AccountInfo{}, 0, err
+		}
+		info, err := api.AboutAccount(ctx, u)
 		return info, 24 * baseCacheTime, err
 	})
 }

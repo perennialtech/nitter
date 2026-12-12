@@ -16,8 +16,7 @@ func renderPrefs(p *prefs.Prefs, themes []string) template.HTML {
 	for _, c := range prefs.Categories {
 		out += exec("legend", c.Name)
 		for _, pref := range c.Prefs {
-			if pref.Name == "autoTranslate" && flags.GuestAuth ||
-				pref.Name == "guestSearchFallback" && !flags.GuestAuth {
+			if pref.Name == "autoTranslate" && flags.GuestAuth {
 				continue
 			}
 			switch pref.Kind {

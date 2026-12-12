@@ -25,8 +25,8 @@ available under **Preferences → Theme**. Prebuilt images are published to
 - Mobile support (responsive design)
 - AGPLv3 licensed, no proprietary instances permitted
 
-When translation is enabled, append `?tr=1` to `/i/communitynotes/rss` or
-`/i/communitynotes/new/rss` to use translations already supplied by X.
+When translation is enabled, append `?tr=1` to `/i/communitynotes/rss`
+to use translations already supplied by X.
 
 Search defaults to Users. Enter a handle to jump to its profile, or select
 Tweets to search posts. The Communities tab searches communities and their
@@ -94,15 +94,17 @@ Images are published to `ghcr.io/perennialtech/nitter` after successful CI on
 `master`. The `latest` and `master` tags, and full commit-SHA tags, support both
 `linux/amd64` and `linux/arm64`. Pull request builds do not publish images.
 
-Nitter fetches profiles, RSS timelines, media tabs, posts and their replies,
-search, followers and reposters from the public
-[FxTwitter API](https://docs.fxembed.com/api/) first. Everything else, and any FxTwitter request that fails, uses account
-sessions from `sessions.jsonl`; without that file only the FxTwitter-backed
-pages work. To create it, follow the upstream
-[session token guide](https://github.com/zedeus/nitter/wiki/Creating-session-tokens).
-Set `"suspended": true` on a session to keep it available for profile requests
-and exclude it from search. Remove the field or set it to `false` when the
-account recovers, then restart Nitter to reload the file.
+Nitter tries [FxTwitter](https://docs.fxembed.com/api/) first for the data it
+offers. If a handle lookup fails, Nitter reads the public X profile page to
+find the account ID. Profile timelines, media and individual posts work
+without a sessions file. The Tweets tab excludes replies and reposts. The
+default profile RSS feed includes reposts.
+
+For lists, communities and other supported X requests, provide account
+sessions in `sessions.jsonl` using the [session token guide](https://github.com/zedeus/nitter/wiki/Creating-session-tokens).
+Set `"suspended": true` on suspended sessions to exclude them from on-demand
+cookie translation. When FxTwitter search is unavailable, Nitter can
+look up exact handles, filter profile timelines and search community posts.
 For guest mode, see `guestAuth` in [nitter.example.conf](nitter.example.conf).
 
 First create your config file. The Docker commands mount it into the container,

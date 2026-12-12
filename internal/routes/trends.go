@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -124,48 +123,14 @@ func (s *Server) trendsRoutes() {
 		}
 		ctx := c.r.Context()
 		detail, err := cache.StoryDetail(ctx, id, ttl)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			// X can omit story metadata while still serving the post timeline.
-			detail = types.StoryDetail{}
-		}
-		if len(detail.Timelines) == 0 {
-			snowflake, _ := strconv.ParseUint(id, 10, 64)
-			detail.Timelines = api.DefaultStoryTimelines(snowflake)
-		}
-
-		path := "/i/trending/" + id
-		active := 0
-		if strings.HasSuffix(strings.TrimSuffix(c.r.URL.Path, "/"), "/new") {
-			timeline := detail.Timelines[len(detail.Timelines)-1].ID
-			return c.redirect(path + "?" + url.Values{"timeline": {timeline}}.Encode())
-		}
-		wanted := strings.ReplaceAll(c.param("timeline"), " ", "+")
-		for i, tab := range detail.Timelines {
-			if tab.ID == wanted {
-				active = i
-				break
-			}
-		}
-		posts, err := api.GraphStoryPosts(ctx, detail.Timelines[active].ID, c.cursor())
 		if err != nil {
 			return err
 		}
-		if detail.Title == "" && posts.Beginning && len(posts.Content) == 0 {
+		if detail.Title == "" {
 			return c.fail(http.StatusNotFound, "Story not found")
 		}
-		if c.param("scroll") == "true" && len(posts.Content) == 0 {
-			return c.status(http.StatusNoContent)
-		}
-		title := detail.Title
-		if title == "" {
-			title = "Trending"
-		}
-		return c.page(views.RenderStory(detail, active, posts, c.prefs(), path),
-			views.PageOpts{TitleText: title, Desc: detail.Summary})
+		return c.page(views.RenderStory(detail), views.PageOpts{TitleText: detail.Title, Desc: detail.Summary})
 	}
 	s.get("/i/trending/@id/?", guard(true, story))
-	s.get("/i/trending/@id/new/?", guard(true, story))
+
 }

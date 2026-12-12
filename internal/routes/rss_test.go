@@ -37,9 +37,13 @@ func TestCommunityNotesRssCacheVariants(t *testing.T) {
 	s := &Server{cfg: cfg}
 	s.rssRoutes()
 
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/communitynotes/new/rss", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unsupported notes feed status %d", w.Code)
+	}
 	for _, tt := range []struct{ tab, path string }{
 		{"helpful", "/i/communitynotes/rss"},
-		{"new", "/i/communitynotes/new/rss"},
 	} {
 		t.Run(tt.tab, func(t *testing.T) {
 			base := "communitynotes:" + tt.tab

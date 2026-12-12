@@ -40,12 +40,12 @@ func (c *ctx) timelineRss(q types.Query) (types.Rss, error) {
 	var profile types.Profile
 	if len(users) == 1 {
 		var err error
-		if profile, err = fetchProfile(c.r.Context(), after, q, p, true, true, false); err != nil {
+		if profile, err = fetchProfile(c.r.Context(), after, q, true, true, false); err != nil {
 			return types.Rss{}, err
 		}
 	} else {
 		q.FromUser = users
-		tl, err := api.GraphTweetSearch(c.r.Context(), q, after)
+		tl, err := searchTweets(c.r.Context(), q, after)
 		if err != nil {
 			return types.Rss{}, err
 		}
@@ -66,14 +66,8 @@ func (c *ctx) timelineRss(q types.Query) (types.Rss, error) {
 	return types.Rss{Feed: feed, Cursor: profile.Tweets.Bottom}, nil
 }
 
-func (c *ctx) communityNotesRss(tab string, translate bool) (types.Rss, error) {
-	var tl types.Timeline
-	var err error
-	if tab == "new" {
-		tl, err = api.GraphCommunityNotesNew(c.r.Context())
-	} else {
-		tl, err = api.GraphBirdwatchGlobalTimeline(c.r.Context())
-	}
+func (c *ctx) communityNotesRss(translate bool) (types.Rss, error) {
+	tl, err := api.GraphBirdwatchGlobalTimeline(c.r.Context())
 	if err != nil {
 		return types.Rss{}, err
 	}
@@ -85,7 +79,7 @@ func (c *ctx) communityNotesRss(tab string, translate bool) (types.Rss, error) {
 			cursor = strconv.FormatInt(last[len(last)-1].ID, 10)
 		}
 	}
-	return types.Rss{Feed: views.RenderCommunityNotesRss(tl.Content, tab, c.s.cfg, c.prefs(), translate), Cursor: cursor}, nil
+	return types.Rss{Feed: views.RenderCommunityNotesRss(tl.Content, c.s.cfg, c.prefs(), translate), Cursor: cursor}, nil
 }
 
 func (c *ctx) respRss(rss types.Rss, page string) error {
@@ -137,7 +131,7 @@ func (s *Server) rssRoutes() {
 		cursor := c.cursor()
 		key := rssKey("search", hashString(query.URL(q)), cursor)
 		return c.cachedRss(key, "Search", func() (types.Rss, error) {
-			tweets, err := api.GraphTweetSearch(c.r.Context(), q, cursor)
+			tweets, err := searchTweets(c.r.Context(), q, cursor)
 			if err != nil {
 				return types.Rss{}, err
 			}
@@ -146,25 +140,19 @@ func (s *Server) rssRoutes() {
 		})
 	})
 
-	for _, tab := range []string{"helpful", "new"} {
-		path := "/i/communitynotes/rss"
-		if tab == "new" {
-			path = "/i/communitynotes/new/rss"
+	s.get("/i/communitynotes/rss", func(c *ctx) error {
+		if !s.cfg.EnableRSSCommunityNotes || s.cfg.GuestAuth {
+			return disabled(c)
 		}
-		s.get(path, func(c *ctx) error {
-			if !s.cfg.EnableRSSCommunityNotes || s.cfg.GuestAuth {
-				return disabled(c)
-			}
-			translate := s.cfg.EnableTranslation && c.param("tr") == "1"
-			key := rssKey("communitynotes", tab, "")
-			if translate {
-				key += ":tr"
-			}
-			return c.cachedRss(key, "Community Notes", func() (types.Rss, error) {
-				return c.communityNotesRss(tab, translate)
-			})
+		translate := s.cfg.EnableTranslation && c.param("tr") == "1"
+		key := rssKey("communitynotes", "helpful", "")
+		if translate {
+			key += ":tr"
+		}
+		return c.cachedRss(key, "Community Notes", func() (types.Rss, error) {
+			return c.communityNotesRss(translate)
 		})
-	}
+	})
 
 	s.get("/@name/rss", func(c *ctx) error {
 		name := c.param("name")

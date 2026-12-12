@@ -4,8 +4,6 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 
 	"github.com/perennialtech/nitter/internal/parser"
@@ -39,31 +37,4 @@ func GraphStoryDetail(ctx context.Context, id string) (types.StoryDetail, error)
 		return types.StoryDetail{}, err
 	}
 	return parser.ParseStoryDetail(js), nil
-}
-
-func GraphStoryPosts(ctx context.Context, timelineID, cursor string) (types.Timeline, error) {
-	vars := obj{{"timelineId", timelineID}, {"count", 20}, {"withQuickPromoteEligibilityTweetFields", true}}
-	if cursor != "" {
-		vars = vars.with("cursor", cursor)
-	}
-	js, err := fetch(ctx, gqlReq(graphGenericTimelineById, vars.String(), ""))
-	if err != nil {
-		return types.Timeline{}, err
-	}
-	return parser.ParseStoryPosts(js, cursor), nil
-}
-
-// DefaultStoryTimelines encodes X's Top and Latest timelines for a story
-// whose detail response did not provide tabs.
-func DefaultStoryTimelines(id uint64) []types.StoryTimeline {
-	encode := func(field uint16) string {
-		raw := []byte("Timeline:\x0a")
-		raw = binary.BigEndian.AppendUint16(raw, field)
-		raw = binary.BigEndian.AppendUint64(raw, id)
-		return base64.StdEncoding.EncodeToString(append(raw, 0))
-	}
-	return []types.StoryTimeline{
-		{Label: "Top", ID: encode(0x9a)},
-		{Label: "Latest", ID: encode(0x9e)},
-	}
 }

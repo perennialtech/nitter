@@ -56,7 +56,24 @@ func ParseGraphArticle(js gjson.Result) *types.Article {
 		}
 	}
 
-	contentState := jfield(article, "contentState")
+	return articleContent(result, article)
+}
+
+// ParseFxArticle uses the post's author and counters for FxTwitter's article.
+func ParseFxArticle(article gjson.Result, tweet *types.Tweet) *types.Article {
+	if tweet == nil || tweet.ID == 0 || tweet.ArticlePreview == nil {
+		return nil
+	}
+	return articleContent(&types.Article{
+		Title: tweet.ArticlePreview.Title, CoverImage: tweet.ArticlePreview.CoverImage,
+		CoverSize: imageMediaSize(article.Get("cover_media.media_info")),
+		Time:      tweet.Time, User: tweet.User, Stats: tweet.Stats,
+		Entities: map[int]types.ArticleEntity{}, Media: map[string]types.ArticleMedia{},
+	}, article)
+}
+
+func articleContent(result *types.Article, article gjson.Result) *types.Article {
+	contentState := jfield(article, "contentState", "content")
 	for _, blk := range arr(jfield(contentState, "blocks")) {
 		p := types.ArticleParagraph{
 			Text: str(jfield(blk, "text")),
