@@ -98,16 +98,12 @@ func isCloudflareHTML(body string) bool {
 
 // cfTitle extracts the <title> of a Cloudflare page for the logs.
 func cfTitle(body string) string {
-	start := strings.Index(body, "<title>")
-	if start < 0 {
+	_, content, open := strings.Cut(body, "<title>")
+	title, _, closed := strings.Cut(content, "</title>")
+	if !open || !closed {
 		return "unknown"
 	}
-	content := body[start+len("<title>"):]
-	stop := strings.Index(content, "</title>")
-	if stop < 0 {
-		return "unknown"
-	}
-	return strings.Join(strings.Fields(content[:stop]), " ")
+	return strings.Join(strings.Fields(title), " ")
 }
 
 type param struct{ key, value string }
@@ -115,10 +111,6 @@ type param struct{ key, value string }
 type apiReq struct {
 	auth.Req
 	query string
-}
-
-func request(endpoint, query string) apiReq {
-	return apiReq{Req: auth.Req{Endpoint: endpoint}, query: query}
 }
 
 // apiName names a request in the call stats: GraphQL endpoints are

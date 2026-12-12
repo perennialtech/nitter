@@ -37,7 +37,7 @@ func gqlReq(endpoint string, vars obj) apiReq {
 	default:
 		q += featureQuery
 	}
-	return request(endpoint, q)
+	return apiReq{Endpoint: endpoint, query: q}
 }
 
 // FxTwitter can serve timelines by ID even when its handle lookup fails.
@@ -164,8 +164,7 @@ func fetchBroadcastPlaylist(ctx context.Context, mediaKey string) (string, error
 	if mediaKey == "" {
 		return "", nil
 	}
-	req := request(restBroadcastsShow, "ids="+url.QueryEscape(mediaKey))
-	req.PreferActive = true
+	req := apiReq{Endpoint: restBroadcastsShow, query: "ids=" + url.QueryEscape(mediaKey), PreferActive: true}
 	js, err := fetch(ctx, req)
 	if err != nil {
 		return "", err
@@ -183,8 +182,7 @@ func BroadcastStream(ctx context.Context, mediaKey string) (string, error) {
 	if mediaKey == "" {
 		return "", nil
 	}
-	req := request(restLiveStream+mediaKey, "client=web")
-	req.PreferActive = true
+	req := apiReq{Endpoint: restLiveStream + mediaKey, query: "client=web", PreferActive: true}
 	js, err := fetch(ctx, req)
 	if err == nil {
 		for _, path := range []string{

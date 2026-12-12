@@ -653,3 +653,40 @@ func TestSessionSelectionPrefersActiveOrSuspended(t *testing.T) {
 	}
 	Release(s)
 }
+
+func TestSessionDiagnostics(t *testing.T) {
+	setup(t, 1, 2)
+	mu.Lock()
+	sessionPool = []*Session{
+		{Kind: Cookie, ID: 123456, AuthToken: "private-cookie", Ct0: "private-csrf", suspended: true, limited: true, pending: 1,
+			apis: map[string]RateLimit{"active": {Remaining: 22, Limit: 30, Reset: now() + 100}, "expired": {Limit: 8, Reset: now() - 100}}},
+		{Kind: OAuth, ID: 123456, OAuthToken: "private-oauth", OAuthSecret: "private-secret", limited: true},
+	}
+	mu.Unlock()
+	var health health
+	if err := json.Unmarshal(HealthJSON(), &health); err != nil {
+		t.Fatal(err)
+	}
+	if health.Sessions.Limited != 1 || health.Sessions.OAuth.Limited != 1 || health.Sessions.Cookie.Limited != 1 ||
+		health.Requests.Total != 8 || health.Requests.APIs["active"] != 8 || len(health.Requests.APIs) != 1 {
+		t.Fatalf("health: %+v", health)
+	}
+	data := DebugJSON()
+	if strings.Contains(string(data), "private-") || strings.Contains(string(data), "123456") {
+		t.Fatal("diagnostics exposed credentials or an unmasked ID")
+	}
+	var sessions map[string]struct {
+		Kind, UserID       string
+		Limited, Suspended bool
+		Pending            int
+		APIs               map[string]RateLimit
+	}
+	if err := json.Unmarshal(data, &sessions); err != nil {
+		t.Fatal(err)
+	}
+	account := sessions["acct-0"]
+	if account.Kind != "cookie" || account.UserID != "...3456" || !account.Limited || !account.Suspended ||
+		account.Pending != 1 || len(account.APIs) != 1 || account.APIs["active"].Remaining != 22 {
+		t.Fatalf("diagnostics: %+v", account)
+	}
+}

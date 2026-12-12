@@ -416,7 +416,7 @@ func TestDeduplicateMovesLastIntoGap(t *testing.T) {
 
 func TestNimSortMatchesStableSort(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
-	for n := 0; n < 40; n++ {
+	for n := range 40 {
 		type item struct{ key, pos int }
 		a := make([]item, n)
 		for i := range a {

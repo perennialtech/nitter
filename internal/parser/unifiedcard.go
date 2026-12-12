@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"log"
 	"math/bits"
+	"slices"
 	"strconv"
 
 	"github.com/tidwall/gjson"
@@ -43,7 +44,7 @@ func nimHash(key string) uint32 {
 	data := []byte(key)
 	var h1 uint32
 	n := len(data) / 4
-	for i := 0; i < n; i++ {
+	for i := range n {
 		k1 := binary.LittleEndian.Uint32(data[i*4:])
 		k1 *= c1
 		k1 = bits.RotateLeft32(k1, 15)
@@ -54,8 +55,8 @@ func nimHash(key string) uint32 {
 	}
 	var k1 uint32
 	tail := data[n*4:]
-	for i := len(tail) - 1; i >= 0; i-- {
-		k1 = k1<<8 | uint32(tail[i])
+	for _, t := range slices.Backward(tail) {
+		k1 = k1<<8 | uint32(t)
 	}
 	k1 *= c1
 	k1 = bits.RotateLeft32(k1, 15)

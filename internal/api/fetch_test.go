@@ -357,7 +357,7 @@ func TestOAuthRequestTarget(t *testing.T) {
 	if !strings.HasPrefix(tg.url, "https://api.x.com/graphql/"+graphTweetResult+"?variables=") || tg.path != "/graphql/"+graphTweetResult {
 		t.Fatalf("target %+v", tg)
 	}
-	tg = request(restLiveStream+"key", "").target(auth.Cookie)
+	tg = apiReq{Endpoint: restLiveStream + "key"}.target(auth.Cookie)
 	if tg.url != "https://x.com/i/api/1.1/live_video_stream/status/key" {
 		t.Fatalf("REST target %+v", tg)
 	}

@@ -4,6 +4,7 @@ package views
 
 import (
 	"html/template"
+	"maps"
 	"net/url"
 	"time"
 
@@ -59,9 +60,7 @@ func RenderTrendsPage(page TrendsPage, p *prefs.Prefs) template.HTML {
 		}
 		if !empty && page.Stories.Bottom != "" {
 			params := url.Values{"cursor": {page.Stories.Bottom}}
-			for k, v := range page.Params {
-				params[k] = v
-			}
+			maps.Copy(params, page.Params)
 			list.More = exec("more", "?"+params.Encode())
 		}
 		if empty {

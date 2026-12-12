@@ -55,7 +55,9 @@ func TestGraphQLVariables(t *testing.T) {
 	}
 	addCookieSessions(t, 1)
 	const cursor = `a"},"x":{"`
-	seen := make(chan string, 10)
+	want := []string{graphUserReposts, graphUserArticles, graphTweetEditHistory,
+		graphCommunityMembers, graphCommunityHashtags, graphListTweets}
+	var calls atomic.Int32
 	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == "api.fxtwitter.com" {
 			w.WriteHeader(http.StatusBadGateway)
@@ -82,7 +84,9 @@ func TestGraphQLVariables(t *testing.T) {
 				t.Errorf("cursor did not round trip: %s", vars)
 			}
 		}
-		seen <- op
+		if i := int(calls.Add(1)) - 1; i >= len(want) || want[i] != op {
+			t.Errorf("unexpected operation %s at index %d", op, i)
+		}
 		w.Write([]byte(`{"data":{"user":{"result":{"timeline":{"timeline":{"instructions":[]}}}}}}`))
 	})
 	ctx := t.Context()
@@ -92,15 +96,8 @@ func TestGraphQLVariables(t *testing.T) {
 	GraphCommunityMembers(ctx, "1", "")
 	GraphCommunityHashtags(ctx, "1", "tag", cursor)
 	GraphListTweets(ctx, "1", cursor)
-	for _, op := range []string{graphUserReposts, graphUserArticles, graphTweetEditHistory, graphCommunityMembers, graphCommunityHashtags, graphListTweets} {
-		select {
-		case got := <-seen:
-			if got != op {
-				t.Fatalf("got %s, want %s", got, op)
-			}
-		default:
-			t.Fatalf("missing request to %s", op)
-		}
+	if n := int(calls.Load()); n != len(want) {
+		t.Fatalf("got %d operations, want %d", n, len(want))
 	}
 	if got := (obj{{"screen_name", `a"b`}}).String(); got != `{"screen_name":"a\"b"}` {
 		t.Errorf("user variables: %s", got)
@@ -282,6 +279,20 @@ func TestFetchTrends(t *testing.T) {
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+// formatAPIStats lists the counts, largest first.
+func formatAPIStats() string {
+	stats.Lock()
+	defer stats.Unlock()
+	return formatAPIStatsLocked()
+}
+
+func resetAPIStats() {
+	stats.Lock()
+	defer stats.Unlock()
+	clear(stats.calls)
+	stats.fxPeakPerMinute = 0
 }
 
 func TestAPIStats(t *testing.T) {

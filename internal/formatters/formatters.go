@@ -296,7 +296,7 @@ func ProxifyVideo(manifest string, proxy bool, manifestURL string) string {
 	}
 
 	var pairs []string
-	for _, line := range strings.Split(manifest, "\n") {
+	for line := range strings.SplitSeq(manifest, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		u := line
 		switch {

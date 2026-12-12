@@ -368,7 +368,7 @@ func withTrParam(u, value string) string {
 	path, query, hasQuery := strings.Cut(base, "?")
 	var params []string
 	if hasQuery {
-		for _, p := range strings.Split(query, "&") {
+		for p := range strings.SplitSeq(query, "&") {
 			if p != "" && !strings.HasPrefix(p, "tr=") {
 				params = append(params, p)
 			}

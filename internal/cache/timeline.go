@@ -251,7 +251,6 @@ func UserMediaTimeline(ctx context.Context, userID, name string, q types.Query, 
 	if err != nil {
 		return types.Profile{}, err
 	}
-	tl.Query = q
 	tl.Beginning = after == ""
 	if tl.Bottom != "" {
 		tl.Bottom = MediaFallbackPrefix + tl.Bottom
@@ -274,9 +273,6 @@ func CommunityPostSearch(ctx context.Context, q types.Query, after string) (type
 	key := searchPageKey(q, after)
 	tl, err := cached(ctx, key, func() (types.Timeline, time.Duration, error) {
 		tl, err := lookupCommunityPostSearch(ctx, q, after)
-		if err != nil {
-			return tl, 0, err
-		}
 		if len(tl.Content) > 0 {
 			return tl, searchPageCacheTime, err
 		}
