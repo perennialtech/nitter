@@ -22,7 +22,7 @@ import (
 
 const (
 	multiUserPageSize       = 20
-	MaxMultiUsers           = 20
+	maxMultiUsers           = 20
 	maxFetchRounds          = 10
 	maxFilteredFetchRounds  = 6
 	filteredSearchCacheTime = 2 * time.Minute
@@ -33,9 +33,9 @@ const (
 )
 
 var (
-	lookupUserID      = UserID
-	lookupUserTweets  = UserTweets
-	lookupTweetSearch = api.GraphTweetSearch
+	lookupUserID              = UserID
+	lookupUserTweets          = UserTweets
+	lookupCommunityPostSearch = api.GraphCommunityPostSearch
 )
 
 type multiUserState struct {
@@ -106,7 +106,7 @@ type indexedThread struct {
 
 func filteredTimelineKey(q types.Query, kind types.TimelineKind, names []string, after string) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s|%s",
-		query.Param(q, ""), kind, strings.Join(names, ","), after)))
+		q.Text, kind, strings.Join(names, ","), after)))
 	return "fs:" + hex.EncodeToString(sum[:16])
 }
 
@@ -115,13 +115,8 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 	fetchKind := kind
 	if kind == types.TimelineMedia {
 		fetchKind = types.TimelineTweets
-		if len(q.Filters) == 0 && query.MediaLinkTerm(q) == "" {
-			q.Filters = []string{"twimg", "native_video"}
-			q.Sep = "OR"
-		}
 	}
-
-	filtered := query.HasSearchInput(q) || q.Kind == types.QueryMedia
+	filtered := q.Text != "" || q.Kind == types.QueryMedia
 	maxRounds := maxFetchRounds
 	if filtered {
 		maxRounds = maxFilteredFetchRounds
@@ -133,7 +128,7 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 	if !ok {
 		seenIDs := map[string]bool{}
 		for _, name := range names {
-			if len(states) >= MaxMultiUsers {
+			if len(states) >= maxMultiUsers {
 				break
 			}
 			id, err := lookupUserID(ctx, name)
@@ -216,34 +211,31 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 	return result, nil
 }
 
-// MultiUserTimeline fetches and merges timelines for names, applying local search
-// operators and filters with singleflight deduplication and short-TTL caching.
+// MultiUserTimeline merges recent profile posts and caches keyword matches.
 func MultiUserTimeline(ctx context.Context, q types.Query, names []string, after string) (types.Timeline, error) {
 	kind := TimelineKindFor(q)
-	q.Text = query.ApplySearchOperators(&q, q.Text)
-	filtered := query.HasSearchInput(q) || q.Kind == types.QueryMedia
-	if !filtered || len(names) == 0 || entries == nil {
-		return fetchMultiUserTimeline(ctx, q, names, kind, after)
+	full := q
+	q.Text = query.Keywords(q.Text)
+	fetch := func() (types.Timeline, error) { return fetchMultiUserTimeline(ctx, q, names, kind, after) }
+	var tl types.Timeline
+	var err error
+	if (q.Text == "" && q.Kind != types.QueryMedia) || len(names) == 0 || entries == nil {
+		tl, err = fetch()
+	} else {
+		tl, err = cached(ctx, filteredTimelineKey(q, kind, names, after), func() (types.Timeline, time.Duration, error) {
+			t, err := fetch()
+			if err == nil && (!t.Failed || after != "") && (len(t.Content) > 0 || (after != "" && t.Bottom != "")) {
+				return t, filteredSearchCacheTime, nil
+			}
+			return t, 0, err
+		})
 	}
-
-	key := filteredTimelineKey(q, kind, names, after)
-	tl, err := cached(ctx, key, func() (types.Timeline, time.Duration, error) {
-		tl, err := fetchMultiUserTimeline(ctx, q, names, kind, after)
-		cacheable := !tl.Failed || after != ""
-		if cacheable && (len(tl.Content) > 0 || (after != "" && tl.Bottom != "")) {
-			return tl, filteredSearchCacheTime, err
-		}
-		return tl, 0, err
-	})
-	if err != nil {
-		return types.Timeline{}, err
-	}
-	tl.Query = q
-	return tl, nil
+	tl.Query = full
+	return tl, err
 }
 
 // UserMediaTimeline fetches a profile's media timeline, falling back to filtering
-// the user's regular tweets when UserMedia returns an empty first page (for example,
+// the user's regular tweets when FxTwitter returns an empty first page (for example,
 // on accounts whose media is flagged as sensitive).
 func UserMediaTimeline(ctx context.Context, userID, name string, q types.Query, after string) (types.Profile, error) {
 	fallbackCursor, useFallback := strings.CutPrefix(after, MediaFallbackPrefix)
@@ -255,13 +247,7 @@ func UserMediaTimeline(ctx context.Context, userID, name string, q types.Query, 
 		}
 	}
 
-	fq := q
-	fq.Kind = types.QueryMedia
-	if len(fq.Filters) == 0 {
-		fq.Filters = []string{"twimg", "native_video"}
-		fq.Sep = "OR"
-	}
-	tl, err := MultiUserTimeline(ctx, fq, []string{name}, fallbackCursor)
+	tl, err := MultiUserTimeline(ctx, q, []string{name}, fallbackCursor)
 	if err != nil {
 		return types.Profile{}, err
 	}
@@ -275,19 +261,22 @@ func UserMediaTimeline(ctx context.Context, userID, name string, q types.Query, 
 
 func searchPageKey(q types.Query, after string) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s",
-		query.Param(q, ""), q.Kind, after)))
+		q.Text, q.Kind, after)))
 	return "ts:" + hex.EncodeToString(sum[:16])
 }
 
-// TweetSearch fetches a page of tweet search results with singleflight
+// CommunityPostSearch fetches a page of community posts with singleflight
 // deduplication and short-TTL caching of non-empty pages.
-func TweetSearch(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
+func CommunityPostSearch(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
 	if entries == nil {
-		return lookupTweetSearch(ctx, q, after)
+		return lookupCommunityPostSearch(ctx, q, after)
 	}
 	key := searchPageKey(q, after)
 	tl, err := cached(ctx, key, func() (types.Timeline, time.Duration, error) {
-		tl, err := lookupTweetSearch(ctx, q, after)
+		tl, err := lookupCommunityPostSearch(ctx, q, after)
+		if err != nil {
+			return tl, 0, err
+		}
 		if len(tl.Content) > 0 {
 			return tl, searchPageCacheTime, err
 		}

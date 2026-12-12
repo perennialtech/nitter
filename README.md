@@ -28,9 +28,11 @@ available under **Preferences → Theme**. Prebuilt images are published to
 When translation is enabled, append `?tr=1` to `/i/communitynotes/rss`
 to use translations already supplied by X.
 
-Enter a handle to open its profile or a phrase to search posts. Use the
-Users tab to search for people. The Communities tab searches communities
-and their Top and Latest posts using account sessions.
+Enter a handle to open a profile, or paste a post link to open it. Text
+searches cover community posts. Choose Latest posts, Top posts or
+Communities to switch between recent posts, popular posts and community
+discovery. To search a profile's recent original posts, use the Search
+tab on that profile or enter `from:NASA "space station"`.
 
 ## Resources
 
@@ -103,8 +105,7 @@ default profile RSS feed includes reposts.
 For lists, communities and other supported X requests, provide account
 sessions in `sessions.jsonl` using the [session token guide](https://github.com/zedeus/nitter/wiki/Creating-session-tokens).
 Set `"suspended": true` on suspended sessions to exclude them from on-demand
-cookie translation. When FxTwitter search is unavailable, Nitter can
-look up exact handles, filter profile timelines and search community posts.
+cookie translation. Community search requires an account session.
 For guest mode, see `guestAuth` in [nitter.example.conf](nitter.example.conf).
 
 First create your config file. The Docker commands mount it into the container,

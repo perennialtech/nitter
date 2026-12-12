@@ -20,7 +20,6 @@ import (
 
 	"github.com/perennialtech/nitter/internal/config"
 	"github.com/perennialtech/nitter/internal/prefs"
-	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
 	"github.com/perennialtech/nitter/internal/utils"
 )
@@ -441,40 +440,26 @@ func TweetLink(t *types.Tweet, focus bool) string {
 // "Open in Twitter" link.
 func TwitterLink(path string, params url.Values) string {
 	username := params.Get("name")
-	q := query.Init(params, username)
-	if strings.Contains(username, ",") {
-		path = "/search"
-	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	if !strings.Contains(path, "/search") && len(q.FromUser) < 2 {
+	if !strings.Contains(path, "/search") && !strings.Contains(username, ",") {
 		return "https://x.com" + path
 	}
-	f := "live"
-	if q.Kind == types.QueryUsers {
-		f = "user"
-	}
-	result := "https://x.com" + path + "?f=" + f + "&q=" + utils.EncodeURL(query.Param(q, "")) +
-		"&src=typed_query"
+	text := params.Get("q")
 	if username != "" {
-		result = strings.ReplaceAll(result, "/"+username, "")
+		text = strings.TrimSpace("(from:" + strings.ReplaceAll(username, ",", " OR from:") + ") " + text)
 	}
-	return result
+	return "https://x.com/search?f=live&q=" + utils.EncodeURL(text) + "&src=typed_query"
 }
 
-// Location splits a "name:placeID" location into its display name and a
-// search URL for the place.
+// Location strips the optional place ID from a display name.
 func Location(location string) (string, string) {
 	if strings.Contains(location, "://") {
-		return location, ""
+		return location, location
 	}
-	name, place, ok := strings.Cut(location, ":")
-	if !ok {
-		return name, ""
-	}
-	place, _, _ = strings.Cut(place, ":")
-	return name, "/search?f=tweets&q=place:" + place
+	name, _, _ := strings.Cut(location, ":")
+	return name, ""
 }
 
 func Suspended(username string) string {

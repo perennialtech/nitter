@@ -3,6 +3,7 @@
 package query
 
 import (
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -10,41 +11,33 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 )
 
-func TestHasSearchInput(t *testing.T) {
-	if HasSearchInput(types.Query{Kind: types.QueryTweets, FromUser: []string{"alice"}}) {
-		t.Fatal("expected empty query to have no search input")
+func TestSearchScope(t *testing.T) {
+	text := `from:@Alice from:bob from:alice "hello world" -spam`
+	want := []string{"alice", "bob"}
+	if got, ok := Search(url.Values{"q": {text}}, ""); !ok || !slices.Equal(got.FromUser, want) {
+		t.Errorf("authors %v", got.FromUser)
 	}
-	for _, q := range []types.Query{
-		{Text: "hello"},
-		{Filters: []string{"images"}},
-		{Excludes: []string{"replies"}},
-		{Includes: []string{"nativeretweets"}},
-		{Since: "2026-01-01"},
-		{Until: "2026-12-31"},
-		{MinLikes: "10"},
-	} {
-		if !HasSearchInput(q) {
-			t.Fatalf("expected HasSearchInput=true for %+v", q)
+	if got := Keywords(text); got != `"hello world" -spam` {
+		t.Errorf("keywords %q", got)
+	}
+	for _, input := range []string{"f=media", "f=lists", "f=users", "f-images=on", "e-replies=on", "since=2000-01-01", "until=2099-01-01", "min_faves=1", "view=spaces", "q=filter:media", "q=quoted_tweet_id:20", "q=from:NASA+filter:replies", "q=from:github+filter:nativeretweets", "q=conversation_id:20", "q=from:", "q=from:bad@name"} {
+		params, err := url.ParseQuery(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"", "alice"} {
+			if q, ok := Search(params, name); ok {
+				t.Errorf("%q for %q accepted as %+v", input, name, q)
+			}
 		}
 	}
-}
-
-func TestParseFromUsersAndApplyOperators(t *testing.T) {
-	text := `from:@Alice from:bob from:alice filter:images -filter:replies include:nativeretweets -include:links since:2026-01-01 until:2026-11-22 min_faves:42 "hello world" -spam`
-	users := ParseFromUsers(text, 20)
-	if !slices.Equal(users, []string{"Alice", "bob"}) {
-		t.Fatalf("ParseFromUsers = %v", users)
-	}
-	var q types.Query
-	rest := ApplySearchOperators(&q, text)
-	if rest != `"hello world" -spam` {
-		t.Fatalf("remaining text = %q", rest)
-	}
-	if !slices.Equal(q.Filters, []string{"images"}) ||
-		!slices.Equal(q.Excludes, []string{"replies", "links"}) ||
-		!slices.Equal(q.Includes, []string{"nativeretweets"}) ||
-		q.Since != "2026-01-01" || q.Until != "2026-11-22" || q.MinLikes != "42" {
-		t.Fatalf("parsed query = %+v", q)
+	for _, kind := range []types.QueryKind{types.QueryTweets, types.QueryTop, types.QueryCommunities, types.QueryCommunitiesLatest, types.QueryCommunitySearch} {
+		q := types.Query{Kind: kind, Text: "c++ & 日本"}
+		params, err := url.ParseQuery(URL(q))
+		got, ok := Search(params, "")
+		if err != nil || !ok || got.Kind != kind || got.Text != q.Text {
+			t.Errorf("wrong round trip %+v -> %+v: %v", q, got, err)
+		}
 	}
 }
 
@@ -74,25 +67,9 @@ func TestMatchesQuery(t *testing.T) {
 	if Matcher(types.Query{Text: "go -today"})(tweet) {
 		t.Fatal("expected excluded term to reject tweet")
 	}
-	if !Matcher(types.Query{
-		Since:    "2026-06-01",
-		Until:    "2026-06-30",
-		MinLikes: "50",
-		Filters:  []string{"images", "links", "mentions"},
-		Excludes: []string{"replies", "retweets"},
-	})(tweet) {
-		t.Fatal("expected filters, dates, and min_faves to match")
+	if !Matcher(types.Query{Kind: types.QueryMedia})(tweet) || Matcher(types.Query{Kind: types.QueryMedia})(&types.Tweet{Text: "text"}) {
+		t.Fatal("wrong media fallback")
 	}
-	if Matcher(types.Query{MinLikes: "51"})(tweet) {
-		t.Fatal("expected min_faves=51 to reject tweet with 50 likes")
-	}
-	if Matcher(types.Query{Since: "2026-06-16"})(tweet) {
-		t.Fatal("expected since after tweet date to reject tweet")
-	}
-	if !Matcher(types.Query{Filters: []string{"native_video", "twimg"}, Sep: "OR"})(tweet) {
-		t.Fatal("expected OR filter separator to match photo tweet")
-	}
-
 	// Retweet media fallback
 	rt := &types.Tweet{
 		ID: 20,
@@ -101,7 +78,7 @@ func TestMatchesQuery(t *testing.T) {
 			Media: []types.Media{{Kind: types.VideoMedia, Video: types.Video{Title: "clip"}}},
 		},
 	}
-	if !Matcher(types.Query{Filters: []string{"native_video", "retweets"}})(rt) {
-		t.Fatal("expected retweet to match native_video and retweets filters")
+	if !Matcher(types.Query{Kind: types.QueryMedia, Text: "clip"})(rt) {
+		t.Fatal("expected video in repost to match the media timeline")
 	}
 }

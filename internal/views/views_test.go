@@ -395,7 +395,7 @@ func TestProfileSelectors(t *testing.T) {
 		".profile-banner", ".profile-bio", ".profile-location", ".profile-website", ".profile-joindate",
 		".photo-rail-header", ".photo-rail-grid", ".timeline-protected",
 		`.profile-joindate a[href="/mobile_test/about"]`,
-		`.profile-location a[href="/search?f=tweets&q=place:abc"]`,
+		`.profile-location span`,
 	)
 	if got := textOf(queryAll(doc, ".profile-statlist .posts .profile-stat-num")[0]); got != "1,500" {
 		t.Errorf("tweet count = %q", got)
@@ -464,17 +464,19 @@ func TestTimelineSelectors(t *testing.T) {
 				{ID: 5, ReplyID: 9, Available: true, User: types.User{Username: "a"}}},
 		},
 	}
-	doc := parse(t, RenderTweetSearch(tl, &p, "/search?f=tweets&q=nasa", nil))
+	doc := parse(t, RenderSearchResults(tl.Query, RenderTimelineTweets(tl, &p, "/search", nil)))
 	requireSel(t, doc, `div[class="timeline-item show-more"]`, `div[class="show-more"]`,
 		".thread-line .more-replies-thread", ".thread-last",
-		`.tab-item a[href="?f=top&q=nasa"]`, `.tab-item a[href="?f=media&q=nasa"]`,
-		`.tab-item a[href="?f=tweets&q=nasa"]`, `.tab-item a[href="?f=users&q=nasa"]`,
+		`.tab-item a[href="?f=communities&q=nasa"]`, `.tab-item a[href="?f=communitiesLatest&q=nasa"]`,
+		`.tab-item a[href="?f=communitySearch&q=nasa"]`,
 		`.search-field input[name="f"][value="tweets"]`,
 		`.show-more a[href="?f=tweets&q=nasa&cursor=abc"]`, ".tab .tab-item.active a",
 	)
 
-	if len(queryAll(doc, `.tab-item a[href="?f=lists&q=nasa"]`)) != 0 {
-		t.Fatal("unsupported list search advertised")
+	for _, sel := range []string{`.tab-item a[href*="f=users"]`, `.tab-item a[href*="f=lists"]`, `.tab-item a[href*="f=media"]`, ".search-panel"} {
+		if len(queryAll(doc, sel)) != 0 {
+			t.Errorf("retired control %s", sel)
+		}
 	}
 	tl.Content = nil
 	requireSel(t, parse(t, RenderTimelineTweets(tl, &p, "/search", nil)), ".timeline-end")
@@ -484,19 +486,11 @@ func TestTimelineSelectors(t *testing.T) {
 	requireSel(t, parse(t, RenderTimelineTweets(tl, &p, "/search", nil)), ".timeline-none")
 	tl.Bottom = "abc"
 
-	tl.Query = types.Query{Kind: types.QueryMedia, View: "gallery"}
+	tl.Query = types.Query{Kind: types.QueryMedia, View: "gallery", FromUser: []string{"alice"}}
 	tl.Content = []types.Tweets{{{ID: 1, Available: true}}}
-	requireSel(t, parse(t, RenderTweetSearch(tl, &p, "/search", nil)),
-		".timeline.media-gallery-view .gallery-masonry", ".timeline-container.media-only")
-
-	tl.Query = types.Query{Kind: types.QueryMedia, View: "broadcasts", Text: "launch"}
-	tl.Query.FromUser = []string{"alice"}
-	requireSel(t, parse(t, RenderTweetSearch(tl, &p, "/alice/search", nil)),
-		`.search-field[action="/alice/search"]`,
-		`.search-field input[name="view"][value="broadcasts"]`,
-		`.media-view-tabs .active a[href="?view=broadcasts&f=media&q=launch"]`,
-		`.media-view-tabs a[href="?view=spaces&f=media&q=launch"]`,
-		`.show-more a[href="?view=broadcasts&f=media&q=launch&cursor=abc"]`)
+	requireSel(t, parse(t, RenderTweetSearch(tl, &p, "/alice/media", nil)), ".timeline.media-gallery-view .gallery-masonry", `.media-view-tabs .active a[href="?view=gallery"]`, `.media-view-tabs a[href="?view=grid"]`)
+	tl.Query = types.Query{Kind: types.QueryTweets, Text: "launch", FromUser: []string{"alice"}}
+	requireSel(t, parse(t, RenderTweetSearch(tl, &p, "/alice/search", nil)), `.search-field[action="/alice/search"]`, `.search-field input[name="q"][value="launch"]`, `.show-more a[href="?f=tweets&q=launch&cursor=abc"]`)
 }
 
 func TestPages(t *testing.T) {
@@ -580,14 +574,14 @@ func TestOtherViews(t *testing.T) {
 		"notes": RenderBirdwatchNotes(richTweet(), types.BirdwatchNotes{Notes: []types.BirdwatchNote{
 			{ID: "9", Text: "see https://x.com/a", Helpful: true, CreatedAt: start},
 		}}, &p, "/i/birdwatch/t/1", false),
-		"history":  RenderBirdwatchHistory(types.BirdwatchHistory{Alias: "a", Bottom: "c d"}),
-		"trends":   RenderHomeBody("US", []types.Trend{{Name: "#go", SearchQuery: "#go lang", TweetVolume: -1}}, "World", nil, RenderSearch(), &p),
-		"lists":    RenderTimelineLists(types.Result[types.ListSearchResult]{Content: []types.ListSearchResult{{List: types.List{ID: "1", Name: "L", Members: 1200}, FollowersContext: "65 followers including @jack", Facepiles: []string{"https://pbs.twimg.com/f.jpg"}}}}, &p, "/search"),
+		"history": RenderBirdwatchHistory(types.BirdwatchHistory{Alias: "a", Bottom: "c d"}),
+		"trends":  RenderHomeBody("US", []types.Trend{{Name: "#go", SearchQuery: "#go lang", TweetVolume: -1}}, "World", nil, RenderSearch(), &p),
+
 		"users":    RenderUserList(nimUser(), types.UsersTimeline{Beginning: true, Content: []types.User{nimUser()}, Bottom: "x"}, &p, "/nim_lang/followers", "Followers"),
 		"edits":    RenderEditHistory(types.EditHistory{Latest: richTweet(), History: types.Tweets{richTweet()}}, &p, "/"),
 		"error":    RenderError("<b>boom</b>"),
 		"feature":  RenderFeature(),
-		"retweets": RenderRetweetersUnavailable("jack", "1"),
+		"retweets": RenderRetweetersUnavailable(),
 	} {
 		s := string(h)
 		if strings.Contains(s, "ZgotmplZ") || strings.Contains(s, "<no value>") || s == "" {
@@ -601,8 +595,9 @@ func TestOtherViews(t *testing.T) {
 		!strings.Contains(s, `href="/search?q=%23go+lang"`) {
 		t.Errorf("trend link:\n%s", s)
 	}
-	if s := string(RenderTimelineLists(types.Result[types.ListSearchResult]{Content: []types.ListSearchResult{{List: types.List{ID: "1"}, FollowersContext: "65 followers including @jack", Facepiles: []string{"f"}}}}, &p, "")); !strings.Contains(s, `<a class="facepile-link" href="/jack">`) {
-		t.Errorf("facepile link:\n%s", s)
+	stats := string(RenderStats(types.TweetStats{Quotes: 7}, &p, &types.Tweet{ID: 20, User: types.User{Username: "jack"}}))
+	if strings.Contains(stats, "/quotes") || !strings.Contains(stats, "/retweets") || !strings.Contains(stats, "Quote posts") {
+		t.Errorf("unexpected reaction links %s", stats)
 	}
 }
 
@@ -730,7 +725,7 @@ func TestRSS(t *testing.T) {
 		"timeline": RenderTimelineRss(profile, cfg, &p, false),
 		"list":     RenderListRss(profile.Tweets.Content, types.List{ID: "1", Name: "L & M", Username: "o"}, cfg, &p),
 		"notes":    RenderCommunityNotesRss(profile.Tweets.Content, cfg, &p, false),
-		"search":   RenderSearchRss(profile.Tweets.Content, `"q" & r`, "", cfg, &p),
+		"search":   RenderSearchRss(profile.Tweets.Content, types.Query{Kind: types.QueryTweets, Text: `"q" & r`}, cfg, &p),
 		"open":     GenerateOpenSearchXML("Nitter", "nitter.net", "https://nitter.net/search?q="),
 	}
 	for name, feed := range feeds {
@@ -750,7 +745,7 @@ func TestRSS(t *testing.T) {
 		"timeline": "@jack",
 		"list":     "L & M by @o",
 		"notes":    "Community Notes (Rated Helpful)",
-		"search":   `Search ""q" & r"`,
+		"search":   `Community posts matching ""q" & r"`,
 	} {
 		var feed struct {
 			Description string `xml:"channel>description"`
@@ -779,7 +774,7 @@ func TestRSS(t *testing.T) {
 			t.Errorf("timeline feed lacks %q:\n%s", want, feed)
 		}
 	}
-	if !strings.Contains(feeds["search"], "<title>Search results for \"&quot;q&quot; &amp; r\"</title>") {
+	if !strings.Contains(feeds["search"], "<title>Community posts matching &quot;&quot;q&quot; &amp; r&quot;</title>") {
 		t.Errorf("search title:\n%s", feeds["search"])
 	}
 
@@ -948,12 +943,9 @@ func TestBlankSearchAndTerminalFooter(t *testing.T) {
 	if html := string(RenderTweetSearch(blank, &p, "/alice/search", nil)); strings.Contains(html, "timeline-none") {
 		t.Fatalf("blank profile search should not render No items found:\n%s", html)
 	}
-	blankUsers := types.UsersTimeline{Beginning: true, Query: types.Query{Kind: types.QueryUsers}}
-	if html := string(RenderUserSearch(blankUsers, &p)); strings.Contains(html, "timeline-none") {
-		t.Fatalf("blank user search should not render No items found:\n%s", html)
-	}
-	if strings.Contains(string(RenderSearchTabs(types.Query{Kind: types.QueryTweets})), "f=lists") {
-		t.Fatal("unsupported list search tab")
+	form := string(RenderSearchResults(types.Query{Kind: types.QueryTweets}, ""))
+	if strings.Contains(form, "timeline-none") || strings.Contains(form, "f=users") || !strings.Contains(form, "community posts") {
+		t.Fatalf("blank search: %s", form)
 	}
 
 	terminal := types.Timeline{

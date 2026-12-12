@@ -3,7 +3,6 @@ package routes
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -56,48 +55,22 @@ func (c *ctx) timelineQuery(tab, name, mediaView string) types.Query {
 	case "media":
 		return query.Media(name, mediaView)
 	case "search":
-		q := query.Init(c.query, name)
-		if q.Kind == types.QueryMedia && mediaView != "" {
-			q.View = mediaView
-		}
+		q, _ := query.Search(c.query, name)
 		return q
 	}
 	return types.Query{Kind: types.QueryPosts, FromUser: []string{name}}
 }
 
 func searchTweets(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
-	names := slices.Clone(q.FromUser)
-	for _, name := range query.ParseFromUsers(q.Text, cache.MaxMultiUsers) {
-		if len(names) >= cache.MaxMultiUsers {
-			break
-		}
-		if !slices.ContainsFunc(names, func(existing string) bool { return strings.EqualFold(existing, name) }) {
-			names = append(names, name)
-		}
+	if len(q.FromUser) == 0 {
+		return cache.CommunityPostSearch(ctx, q, after)
 	}
-
-	cursor, local := strings.CutPrefix(after, cache.MultiUserCursorPrefix)
-	var upstreamErr error
-	if !local || len(names) == 0 {
-		tl, err := cache.TweetSearch(ctx, q, after)
-		if len(names) == 0 || !(errors.Is(err, types.ErrNoSessions) || errors.Is(err, types.ErrRateLimited) || errors.Is(err, types.ErrUnavailable)) {
-			return tl, err
-		}
-		upstreamErr = err
-		cursor = ""
-	}
-	tl, err := cache.MultiUserTimeline(ctx, q, names, cursor)
-	if err != nil {
-		if upstreamErr != nil {
-			return types.Timeline{}, upstreamErr
-		}
-		return types.Timeline{}, err
-	}
-	tl.Query.Text = q.Text
+	cursor, _ := strings.CutPrefix(after, cache.MultiUserCursorPrefix)
+	tl, err := cache.MultiUserTimeline(ctx, q, q.FromUser, cursor)
 	if tl.Bottom != "" {
 		tl.Bottom = cache.MultiUserCursorPrefix + tl.Bottom
 	}
-	return tl, nil
+	return tl, err
 }
 
 func fetchProfile(ctx context.Context, after string, q types.Query,
@@ -138,11 +111,7 @@ func fetchProfile(ctx context.Context, after string, q types.Query,
 	case types.QueryPosts, types.QueryReplies, types.QueryArticles, types.QueryReposts:
 		profile, err = cache.UserTweets(ctx, user.ID, cache.TimelineKindFor(q), after, rss && q.Kind != types.QueryReposts)
 	case types.QueryMedia:
-		if q.ProfileMedia && query.MediaLinkTerm(q) == "" {
-			profile, err = cache.UserMediaTimeline(ctx, user.ID, name, q, after)
-		} else {
-			profile.Tweets, err = searchTweets(ctx, q, after)
-		}
+		profile, err = cache.UserMediaTimeline(ctx, user.ID, name, q, after)
 	default:
 		if emptyTweets {
 			profile.Tweets.Beginning = after == ""
@@ -289,8 +258,6 @@ func (s *Server) timelineRoutes() {
 			slices.Contains([]string{"pic", "gif", "video", "search", "settings", "login", "intent", "i"}, name) ||
 			!allIn(name, func(b byte) bool { return utils.IsUsernameChar(b) || b == ',' }) ||
 			!slices.Contains([]string{"with_replies", "media", "search", "articles", "reposts", ""}, tab) ||
-			// articles and reposts can't be approximated by search, so
-			// multi-user timelines don't support them
 			(tab == "articles" || tab == "reposts") && strings.Contains(name, ",") {
 			return errPass
 		}
@@ -298,6 +265,9 @@ func (s *Server) timelineRoutes() {
 		after := c.cursor()
 		users := names(name)
 		q := c.timelineQuery(tab, name, c.mediaView(p))
+		if q.Kind == "" {
+			return c.fail(http.StatusBadRequest, "Profile search supports keywords and phrases.")
+		}
 		if len(users) != 1 {
 			q.FromUser = users
 		}
@@ -335,13 +305,14 @@ func (s *Server) timelineRoutes() {
 		case !tabRssEnabled(s.cfg, tab):
 		case tab == "":
 			rss = "/" + name + "/rss"
+		case tab == "search" && q.Text == "":
 		case tab == "search":
 			rss = "/" + name + "/search/rss?" + query.URL(q)
 		default:
 			rss = "/" + name + "/" + tab + "/rss"
 		}
 
-		emptyTweets := tab == "search" && after == "" && !query.HasSearchInput(q)
+		emptyTweets := tab == "search" && after == "" && q.Text == ""
 		html, err := c.showTimeline(q, rss, after, emptyTweets)
 		if err != nil {
 			return err

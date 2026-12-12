@@ -16,7 +16,6 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/perennialtech/nitter/internal/flags"
-	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
 )
 
@@ -300,75 +299,32 @@ func TestAPIStats(t *testing.T) {
 	resetAPIStats()
 }
 
-func TestTweetSearchEmptyQuery(t *testing.T) {
-	tl, err := GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Excludes: []string{}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !tl.Beginning {
-		t.Fatalf("an empty search returns the first, empty page: %+v", tl)
-	}
-}
-
-func TestMediaSearchRequests(t *testing.T) {
+func TestCommunityPostSearchRequests(t *testing.T) {
 	addCookieSessions(t, 1)
-	for _, tt := range []struct {
-		name, product, rawQuery string
-		q                       types.Query
+	for _, tc := range []struct {
+		kind types.QueryKind
+		op   string
 	}{
-		{"spaces without keywords", "Latest", "url:/i/spaces/ include:nativeretweets",
-			types.Query{Kind: types.QueryMedia, View: "spaces"}},
-		{"broadcasts with filters", "Latest", "url:/i/broadcasts/ include:nativeretweets (-filter:replies) launch",
-			types.Query{Kind: types.QueryMedia, View: "broadcasts", Text: "launch", Excludes: []string{"replies"}}},
-		{"profile broadcasts", "Latest", "(from:alice) url:/i/broadcasts/ include:nativeretweets",
-			query.Media("alice", "broadcasts")},
-		{"ordinary media", "Media", "include:nativeretweets launch",
-			types.Query{Kind: types.QueryMedia, View: "grid", Text: "launch"}},
-		{"author media search", "Media", "(from:alice) include:nativeretweets launch",
-			types.Query{Kind: types.QueryMedia, FromUser: []string{"alice"}, View: "grid", Text: "launch"}},
+		{types.QueryTweets, graphCommunityLatest}, {types.QueryTop, graphCommunityTop},
+		{types.QueryCommunitiesLatest, graphCommunityLatest}, {types.QueryCommunities, graphCommunityTop},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var calls atomic.Int32
-			fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				params := r.URL.Query()
-				if r.Host == "api.fxtwitter.com" {
-					if params.Get("q") != tt.rawQuery || params.Get("feed") != strings.ToLower(tt.product) || params.Get("cursor") != "page2" {
-						t.Errorf("unexpected FxTwitter search: %v", params)
-					}
-					w.WriteHeader(http.StatusBadGateway) // exercise the session fallback
-					return
-				}
-				vars := gjson.Parse(params.Get("variables"))
-				if !strings.HasSuffix(r.URL.Path, "/GlobalCommunitiesLatestPostSearchTimeline") || vars.Get("rawQuery").String() != strings.Join(strings.Fields(strings.ReplaceAll(tt.rawQuery, "include:nativeretweets", "")), " ") || vars.Get("cursor").String() != "page2" {
-					t.Errorf("unexpected fallback search: %s %s", r.URL.Path, vars.Raw)
-				}
-				w.Write([]byte(`{"data":{}}`))
-			})
-			tl, err := GraphTweetSearch(context.Background(), tt.q, "page2")
-			if len(tt.q.FromUser) > 0 {
-				if !errors.Is(err, types.ErrUnavailable) || calls.Load() != 1 {
-					t.Fatalf("expected local profile fallback, got %d requests and %v", calls.Load(), err)
-				}
-				return
+		var calls atomic.Int32
+		q := types.Query{Kind: tc.kind, Text: "space & science"}
+		fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			vars := gjson.Parse(r.URL.Query().Get("variables"))
+			if r.Host != "x.com" || !strings.HasSuffix(r.URL.Path, tc.op) || vars.Get("rawQuery").String() != q.Text || vars.Get("cursor").String() != "same" {
+				t.Errorf("unexpected request %s %s", r.Host, r.URL)
 			}
-			if err != nil || calls.Load() != 2 || tl.Query.View != tt.q.View || !tl.CommunityOnly {
-				t.Fatalf("calls = %d, view = %q, err = %v", calls.Load(), tl.Query.View, err)
-			}
+			w.Write([]byte(`{"data":{"search_by_raw_query":{"communities_posts_search_page":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[{"entryId":"cursor-bottom-1","content":{"value":"same"}}]}]}}}}}`))
 		})
-	}
-}
-
-func TestTweetSearchDropsRepeatedLastPage(t *testing.T) {
-	fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "api.fxtwitter.com" || r.URL.Query().Get("feed") != "latest" || r.URL.Query().Get("cursor") != "same" {
-			t.Errorf("request %s %s", r.Host, r.URL)
+		empty, err := GraphCommunityPostSearch(t.Context(), types.Query{Kind: tc.kind}, "")
+		if err != nil || !empty.Beginning || len(empty.Content) != 0 || calls.Load() != 0 {
+			t.Fatalf("empty query fetched: %v", err)
 		}
-		w.Write([]byte(`{"code":200,"cursor":{"bottom":"same"},"results":[` + status(t, `"raw_text":{"text":"a","display_text_range":[0,1],"facets":[]}`) + `]}`))
-	})
-	q := types.Query{Kind: types.QueryTweets, Text: "nitter"}
-	tl, err := GraphTweetSearch(context.Background(), q, "same")
-	if err != nil || len(tl.Content) != 0 || tl.Query.Text != "nitter" {
-		t.Fatalf("got %+v, %v", tl, err)
+		page, err := GraphCommunityPostSearch(t.Context(), q, "same")
+		if err != nil || page.Bottom != "" || len(page.Content) != 0 || page.Query.Text != q.Text || calls.Load() != 1 {
+			t.Fatalf("repeated cursor: %+v err %v, %d calls", page, err, calls.Load())
+		}
 	}
 }

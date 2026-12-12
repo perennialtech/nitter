@@ -62,8 +62,6 @@ func htmlFuncs() template.FuncMap {
 		"hiddenField":       hiddenField,
 		"genCheckbox":       genCheckbox,
 		"genInput":          genInput,
-		"genDate":           genDate,
-		"genNumberInput":    genNumberInput,
 		"miniAvatar":        RenderMiniAvatar,
 		"userPic":           formatters.UserPic,
 		"time":              formatters.Time,
@@ -170,9 +168,9 @@ func buttonReferer(action, text, path, class, method string) template.HTML {
 }
 
 type prefFieldData struct {
-	Pref, Label, State, Placeholder, Class, Min string
-	Checked, Autofocus                          bool
-	Options                                     []string
+	Pref, Label, State, Placeholder, Class string
+	Checked, Autofocus                     bool
+	Options                                []string
 }
 
 func genCheckbox(pref, label string, state bool) template.HTML {
@@ -188,17 +186,6 @@ func genInput(pref, label, state, placeholder, class string, autofocus bool) tem
 
 func genSelect(pref, label, state string, options []string) template.HTML {
 	return exec("genSelect", prefFieldData{Pref: pref, Label: label, State: state, Options: options})
-}
-
-func genDate(pref, state string) template.HTML {
-	return exec("genDate", prefFieldData{Pref: pref, State: state})
-}
-
-func genNumberInput(pref, label, state, placeholder, class string, autofocus bool, min string) template.HTML {
-	return exec("genNumberInput", prefFieldData{
-		Pref: pref, Label: label, State: state, Placeholder: placeholder, Class: class,
-		Autofocus: autofocus && state == "", Min: min,
-	})
 }
 
 // genImg renders renderutils.genImg; opt is the optional class and alt text.

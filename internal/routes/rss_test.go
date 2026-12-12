@@ -15,16 +15,20 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 )
 
-func TestProfileMediaFeedQueries(t *testing.T) {
+func TestProfileSearchFeedQueries(t *testing.T) {
 	for _, keyword := range []string{"launch", "election"} {
-		c := ctx{query: url.Values{"f": {"media"}, "view": {"spaces"}, "q": {keyword}}}
+		c := ctx{query: url.Values{"q": {keyword}}}
 		search := c.timelineQuery("search", "alice", "")
-		if got, want := query.URL(search), "view=spaces&f=media&q="+keyword; got != want {
-			t.Errorf("profile search RSS cache input = %q, want %q", got, want)
+		if got := query.URL(search); got != "f=tweets&q="+keyword || search.FromUser[0] != "alice" {
+			t.Errorf("profile RSS key %q", got)
+		}
+		c.query.Set("f", "media")
+		if c.timelineQuery("search", "alice", "").Kind != "" {
+			t.Error("retired search accepted")
 		}
 		media := c.timelineQuery("media", "alice", "")
-		if got, want := query.Param(media, ""), "(from:alice) (filter:self_threads OR -filter:replies) include:nativeretweets (filter:twimg OR filter:native_video)"; got != want {
-			t.Errorf("profile media RSS query = %q, want %q", got, want)
+		if media.Kind != types.QueryMedia || query.URL(media) != "" {
+			t.Errorf("profile media feed %+v", media)
 		}
 	}
 }
@@ -111,5 +115,19 @@ func TestRssMediaPreferenceCacheVariants(t *testing.T) {
 		if got := w.Header().Get("Vary"); got != "Cookie" {
 			t.Errorf("RSS Vary = %q, want Cookie", got)
 		}
+	}
+}
+
+func TestFeedCursorOnSinglePage(t *testing.T) {
+	tl := types.Timeline{Content: []types.Tweets{{{ID: 789}}, {{ID: 456}}}}
+	if got := feedCursor(tl); got != "456" {
+		t.Fatalf("missing last post identifier, got %q", got)
+	}
+	tl.Bottom = "next"
+	if got := feedCursor(tl); got != "next" {
+		t.Fatalf("lost cursor %q", got)
+	}
+	if got := feedCursor(types.Timeline{}); got != "" {
+		t.Fatalf("unexpected empty feed cursor %q", got)
 	}
 }

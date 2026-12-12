@@ -578,22 +578,14 @@ func TestCouldntAuthInvalidatesSession(t *testing.T) {
 	}
 }
 
-func TestGraphTweetSearchCommunityFallback(t *testing.T) {
-	t.Run("unavailable FX search falls back directly to community search", func(t *testing.T) {
+func TestCommunityPostSearch(t *testing.T) {
+	t.Run("request only the community endpoint", func(t *testing.T) {
 		addCookieSessions(t, 1)
-		var sawFX, sawCommunity bool
+		var sawCommunity bool
 		var communityRawQuery string
 		fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Host == "api.fxtwitter.com" {
-				sawFX = true
-				w.WriteHeader(http.StatusBadGateway)
-				return
-			}
 			switch {
-			case strings.HasSuffix(r.URL.Path, "/GlobalCommunitiesLatestPostSearchTimeline"):
-				if !sawFX {
-					t.Error("community fallback preceded FxTwitter")
-				}
+			case r.Host == "x.com" && strings.HasSuffix(r.URL.Path, "/GlobalCommunitiesLatestPostSearchTimeline"):
 				sawCommunity = true
 				communityRawQuery = gjson.Parse(r.URL.Query().Get("variables")).Get("rawQuery").String()
 				w.Write([]byte(`{"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[{"entryId":"tweet-1","content":{"itemContent":{"tweet_results":{"result":{"__typename":"Tweet","rest_id":"1","legacy":{"id_str":"1","full_text":"hello","user_id_str":"10"}}}}}}]}]}}}}}`))
@@ -602,15 +594,12 @@ func TestGraphTweetSearchCommunityFallback(t *testing.T) {
 			}
 		})
 
-		tl, err := GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "golang"}, "")
+		tl, err := GraphCommunityPostSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "golang"}, "")
 		if err != nil {
-			t.Fatalf("GraphTweetSearch error: %v", err)
+			t.Fatalf("GraphCommunityPostSearch error: %v", err)
 		}
-		if !sawFX || !sawCommunity || !tl.CommunityOnly {
-			t.Fatalf("sawFX=%v sawCommunity=%v, want both true", sawFX, sawCommunity)
-		}
-		if strings.Contains(communityRawQuery, "include:nativeretweets") {
-			t.Fatalf("community query kept include:nativeretweets: %q", communityRawQuery)
+		if !sawCommunity || communityRawQuery != "golang" {
+			t.Fatalf("wrong community query %q", communityRawQuery)
 		}
 		if len(tl.Content) != 1 {
 			t.Fatalf("got %d tweets, want 1", len(tl.Content))
@@ -629,27 +618,23 @@ func TestGraphTweetSearchCommunityFallback(t *testing.T) {
 
 		var paths []string
 		fakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Host == "api.fxtwitter.com" {
-				w.WriteHeader(http.StatusBadGateway)
-				return
-			}
 			paths = append(paths, r.URL.Path)
 			w.Write([]byte(`{"data":{}}`))
 		})
 
-		_, _ = GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "golang"}, "")
+		_, _ = GraphCommunityPostSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "golang"}, "")
 		if len(paths) != 1 || !strings.HasSuffix(paths[0], "/GlobalCommunitiesLatestPostSearchTimeline") {
 			t.Fatalf("plain guest search paths = %v, want community search", paths)
 		}
 
 		paths = nil
-		_, _ = GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "#golang"}, "")
+		_, _ = GraphCommunityPostSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "#golang"}, "")
 		if len(paths) != 1 || !strings.HasSuffix(paths[0], "/GlobalCommunitiesLatestPostSearchTimeline") {
 			t.Fatalf("hashtag guest search paths = %v, want community search only", paths)
 		}
 
 		paths = nil
-		_, _ = GraphTweetSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "$GOOG"}, "")
+		_, _ = GraphCommunityPostSearch(context.Background(), types.Query{Kind: types.QueryTweets, Text: "$GOOG"}, "")
 		if len(paths) != 1 || !strings.HasSuffix(paths[0], "/GlobalCommunitiesLatestPostSearchTimeline") {
 			t.Fatalf("cashtag guest search paths = %v, want community search only", paths)
 		}

@@ -146,7 +146,7 @@ var Options = []Option{
 	rssFeed("enableRSSUserReposts", func(c *Config) *bool { return &c.EnableRSSUserReposts }, "/<user>/reposts/rss"),
 	rssFeed("enableRSSUserMedia", func(c *Config) *bool { return &c.EnableRSSUserMedia }, "/<user>/media/rss"),
 	rssFeed("enableRSSUserArticles", func(c *Config) *bool { return &c.EnableRSSUserArticles }, "/<user>/articles/rss"),
-	rssFeed("enableRSSSearch", func(c *Config) *bool { return &c.EnableRSSSearch }, "/search/rss and /<user>/search/rss"),
+	rssFeed("enableRSSSearch", func(c *Config) *bool { return &c.EnableRSSSearch }, "community post searches at /search/rss and profile searches at /<user>/search/rss"),
 	rssFeed("enableRSSList", func(c *Config) *bool { return &c.EnableRSSList }, "/i/lists/<id>/rss and /<user>/lists/<slug>/rss"),
 	boolean("Config", "enableRSSCommunityNotes", func(c *Config) *bool { return &c.EnableRSSCommunityNotes }, true,
 		"Serve the feed at /i/communitynotes/rss. When off or with guestAuth, it returns 403."),

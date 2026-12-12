@@ -4,7 +4,6 @@ package views
 
 import (
 	"html/template"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -13,19 +12,6 @@ import (
 	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
 )
-
-var toggles = []struct{ Key, Label string }{
-	{"nativeretweets", "Retweets"},
-	{"media", "Media"},
-	{"videos", "Videos"},
-	{"news", "News"},
-	{"native_video", "Native videos"},
-	{"replies", "Replies"},
-	{"links", "Links"},
-	{"images", "Images"},
-	{"quote", "Quotes"},
-	{"spaces", "Spaces"},
-}
 
 // RenderSearch renders the home page search bar.
 func RenderSearch() template.HTML {
@@ -57,7 +43,7 @@ func mediaViewURL(q types.Query, view string) string {
 	return "?" + query.URL(q)
 }
 
-// RenderMediaViewTabs renders the view selector for media search and profile media.
+// RenderMediaViewTabs renders the profile media layout selector.
 func RenderMediaViewTabs(q types.Query) template.HTML {
 	current := q.View
 	if current == "" {
@@ -70,178 +56,73 @@ func RenderMediaViewTabs(q types.Query) template.HTML {
 	return exec("tabs", map[string]any{"Class": "tab media-view-tabs", "Tabs": tabs})
 }
 
-// RenderSearchTabs renders the primary tabs and the selected category's subtabs.
-func RenderSearchTabs(q types.Query) template.HTML {
-	link := func(kind types.QueryKind, view string) string {
-		t := q
-		t.Kind = kind
-		t.View = view
-		return "?" + query.URL(t)
+// RenderSearchResults labels the actual scope of the results, including
+// subsequent pages reached through a cursor link.
+func RenderSearchResults(q types.Query, body template.HTML) template.HTML {
+	placeholder := "Search community posts…"
+	if q.Kind == types.QueryCommunitySearch {
+		placeholder = "Search communities…"
 	}
-	isTweet := q.Kind == types.QueryTop || q.Kind == types.QueryTweets || q.Kind == types.QueryMedia
-	isCommunity := q.Kind == types.QueryCommunitySearch || q.Kind == types.QueryCommunities ||
-		q.Kind == types.QueryCommunitiesLatest
-	main := []tab{
-		{activeTab(isTweet), link(types.QueryTweets, ""), "Tweets"},
-		{tabClass(q, types.QueryUsers), link(types.QueryUsers, ""), "Users"},
+	scoped := len(q.FromUser) > 0
+	if scoped {
+		placeholder = "Search recent profile posts…"
 	}
-	if !flags.GuestAuth {
-		main = append(main, tab{activeTab(isCommunity), link(types.QueryCommunitySearch, ""), "Communities"})
-	}
-	primary := exec("tabs", map[string]any{"Class": "tab search-tabs", "Tabs": main})
-	var sub []tab
-	switch {
-	case isTweet:
-		if !flags.GuestAuth {
-			sub = append(sub, tab{tabClass(q, types.QueryTop), link(types.QueryTop, ""), "Top"})
+	parts := []template.HTML{exec("timelineHeader", searchForm(q, "/search", placeholder))}
+	if !scoped {
+		link := func(kind types.QueryKind) string {
+			return "?" + query.URL(types.Query{Kind: kind, Text: q.Text})
 		}
-		sub = append(sub,
-			tab{tabClass(q, types.QueryTweets), link(types.QueryTweets, ""), "Latest"},
-			tab{tabClass(q, types.QueryMedia), link(types.QueryMedia, q.View), "Media"},
-		)
-	case isCommunity:
-		sub = []tab{
-			{tabClass(q, types.QueryCommunitySearch), link(types.QueryCommunitySearch, ""), "Communities"},
-			{tabClass(q, types.QueryCommunities), link(types.QueryCommunities, ""), "Top"},
-			{tabClass(q, types.QueryCommunitiesLatest), link(types.QueryCommunitiesLatest, ""), "Latest"},
+		top := q.Kind == types.QueryTop || q.Kind == types.QueryCommunities
+		discover := q.Kind == types.QueryCommunitySearch
+		tabs := []tab{
+			{activeTab(!top && !discover), link(types.QueryCommunitiesLatest), "Latest posts"},
+			{activeTab(top), link(types.QueryCommunities), "Top posts"},
+			{activeTab(discover), link(types.QueryCommunitySearch), "Communities"},
+		}
+		parts = append(parts, exec("tabs", map[string]any{"Class": "tab search-tabs", "Tabs": tabs}))
+		if !discover {
+			parts = append(parts, exec("timelineHeader", "Showing posts from communities only."))
 		}
 	}
-	if len(sub) == 0 {
-		return primary
-	}
-	return primary + exec("tabs", map[string]any{"Class": "tab search-subtabs", "Tabs": sub})
+	return exec("container", map[string]any{"Class": "timeline-container", "Parts": append(parts, body)})
 }
 
-func isPanelOpen(q types.Query) bool {
-	return len(q.FromUser) == 0 && (len(q.Filters) > 0 || len(q.Excludes) > 0 ||
-		q.MinLikes != "" || q.Until != "" || q.Since != "")
+func searchForm(q types.Query, action, placeholder string) template.HTML {
+	return exec("searchForm", map[string]string{"Action": action, "Kind": string(q.Kind), "Placeholder": placeholder, "Value": q.Text})
 }
 
-type toggleData struct {
-	Name, Label string
-	State       bool
-}
-
-// RenderSearchPanel renders the search form with its filter panel.
-func RenderSearchPanel(q types.Query) template.HTML {
-	user := strings.Join(q.FromUser, ",")
-	action := "/search"
-	if user != "" {
-		action = "/" + user + "/search"
-	}
-	var sections []map[string]any
-	for _, f := range []string{"filter", "exclude"} {
-		var ts []toggleData
-		for _, t := range toggles {
-			state := slices.Contains(q.Excludes, t.Key)
-			if f == "filter" {
-				state = slices.Contains(q.Filters, t.Key)
-			}
-			ts = append(ts, toggleData{f[:1] + "-" + t.Key, t.Label, state})
-		}
-		sections = append(sections, map[string]any{"Title": capitalize(f), "Toggles": ts})
-	}
-	return exec("searchPanel", map[string]any{
-		"Action": action, "Kind": string(kindOf(q)), "Q": q, "Open": isPanelOpen(q),
-		"Sections": sections,
-	})
-}
-
-// RenderTweetSearch renders a tweet search or profile timeline with its
-// tabs and search panel. pinned may be nil.
+// RenderTweetSearch renders a profile or a combined timeline.
 func RenderTweetSearch(results types.Timeline, p *prefs.Prefs, path string, pinned *types.Tweet) template.HTML {
 	q := results.Query
-	containerClass := "timeline-container"
-	if len(q.FromUser) == 0 && q.Kind == types.QueryMedia && q.View == "gallery" {
-		containerClass = "timeline-container media-only"
-	}
+	user := strings.Join(q.FromUser, ",")
 	var parts []template.HTML
 	if len(q.FromUser) > 1 {
 		parts = append(parts, exec("timelineHeader", strings.Join(q.FromUser, " | ")))
 	}
-	if len(q.FromUser) > 0 {
-		if q.Kind != types.QueryMedia || q.View != "gallery" {
-			parts = append(parts, RenderProfileTabs(q, strings.Join(q.FromUser, ",")))
-		}
-		if q.Kind == types.QueryMedia && len(q.FromUser) == 1 {
-			parts = append(parts, RenderMediaViewTabs(q))
-		}
+	if len(q.FromUser) > 0 && (q.Kind != types.QueryMedia || q.View != "gallery") {
+		parts = append(parts, RenderProfileTabs(q, user))
 	}
-	if len(q.FromUser) == 0 || q.Kind == types.QueryTweets || q.Kind == types.QueryMedia && !q.ProfileMedia {
-		parts = append(parts, exec("timelineHeader", RenderSearchPanel(q)))
+	if q.Kind == types.QueryMedia && len(q.FromUser) == 1 {
+		parts = append(parts, RenderMediaViewTabs(q))
 	}
-	if len(q.FromUser) == 0 {
-		parts = append(parts, RenderSearchTabs(q))
-		if q.Kind == types.QueryMedia {
-			parts = append(parts, RenderMediaViewTabs(q))
-		}
+	if q.Kind == types.QueryTweets {
+		parts = append(parts, exec("timelineHeader", searchForm(q, "/"+user+"/search", "Search recent posts…")))
 	}
-	blankSearch := !query.HasSearchInput(q) && len(results.Content) == 0 &&
-		(q.Kind == types.QueryTweets || q.Kind == types.QueryTop ||
-			q.Kind == types.QueryUsers ||
-			(q.Kind == types.QueryMedia && len(q.FromUser) == 0))
-	if results.CommunityOnly && results.Beginning {
-		parts = append(parts, exec("timelineHeader", "Showing posts from communities only."))
-	}
-	if !blankSearch {
+	if q.Kind != types.QueryTweets || q.Text != "" || len(results.Content) > 0 {
 		parts = append(parts, RenderTimelineTweets(results, p, path, pinned))
-	}
-	return exec("container", map[string]any{"Class": containerClass, "Parts": parts})
-}
-
-func renderSearchForm(kind, placeholder, value string) template.HTML {
-	return exec("searchForm", map[string]string{"Kind": kind, "Placeholder": placeholder, "Value": value})
-}
-
-// RenderUserSearch renders user search results.
-func RenderUserSearch(results types.UsersTimeline, p *prefs.Prefs) template.HTML {
-	parts := []template.HTML{
-		exec("timelineHeader", renderSearchForm("users", "Enter username...", results.Query.Text)),
-		RenderSearchTabs(results.Query),
-	}
-	if query.HasSearchInput(results.Query) || len(results.Content) > 0 {
-		parts = append(parts, RenderTimelineUsers(results, p, ""))
 	}
 	return exec("container", map[string]any{"Class": "timeline-container", "Parts": parts})
 }
 
-func RenderCommunitySearch(q types.Query, results template.HTML) template.HTML {
+func RenderRetweeters(results types.UsersTimeline, p *prefs.Prefs) template.HTML {
 	return exec("container", map[string]any{"Class": "timeline-container", "Parts": []template.HTML{
-		exec("timelineHeader", renderSearchForm(string(q.Kind), "Search communities…", q.Text)),
-		RenderSearchTabs(q),
-		results,
+		exec("timelineHeader", "Retweets"), RenderTimelineUsers(results, p, ""),
 	}})
 }
 
-func renderReactorsTabs(name, id, active string) template.HTML {
-	base := "/" + name + "/status/" + id
-	return exec("tabs", map[string]any{"Class": "tab", "Tabs": []tab{
-		{activeTab(active == "quotes"), base + "/quotes", "Quoted Tweets"},
-		{activeTab(active == "retweets"), base + "/retweets", "Retweets"},
-	}})
-}
-
-// RenderRetweeters renders the users who retweeted a tweet.
-func RenderRetweeters(results types.UsersTimeline, p *prefs.Prefs, name, id string) template.HTML {
+func RenderRetweetersUnavailable() template.HTML {
 	return exec("container", map[string]any{"Class": "timeline-container", "Parts": []template.HTML{
-		renderReactorsTabs(name, id, "retweets"),
-		RenderTimelineUsers(results, p, ""),
-	}})
-}
-
-// RenderRetweetersUnavailable renders the retweeters tab in guest mode.
-func RenderRetweetersUnavailable(name, id string) template.HTML {
-	return exec("container", map[string]any{"Class": "timeline-container", "Parts": []template.HTML{
-		renderReactorsTabs(name, id, "retweets"),
-		exec("timelineNone", "Retweets aren't available in guest mode."),
-	}})
-}
-
-// RenderQuotes renders the tweets quoting a tweet.
-func RenderQuotes(results types.Timeline, p *prefs.Prefs, path, name, id string) template.HTML {
-	return exec("container", map[string]any{"Class": "timeline-container", "Parts": []template.HTML{
-		renderReactorsTabs(name, id, "quotes"),
-		RenderTimelineTweets(results, p, path, nil),
+		exec("timelineHeader", "Retweets"), exec("timelineNone", "Retweets aren't available in guest mode."),
 	}})
 }
 

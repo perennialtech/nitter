@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package query builds Twitter search queries from nitter's search form
-// parameters, and nitter search URLs from queries.
+// Package query parses community and profile searches and builds their links.
 package query
 
 import (
@@ -13,66 +12,53 @@ import (
 	"github.com/perennialtech/nitter/internal/utils"
 )
 
-var ValidFilters = []string{
-	"media", "images", "twimg", "videos",
-	"native_video", "consumer_video", "spaces",
-	"links", "news", "quote", "mentions",
-	"replies", "retweets", "nativeretweets",
-}
+var MediaViews = []string{"timeline", "grid", "gallery"}
 
-const EmptyQuery = "include:nativeretweets"
-
-var MediaViews = []string{"timeline", "grid", "gallery", "spaces", "broadcasts"}
-
-// MediaLinkTerm returns the search operator for media views that list shared links.
-func MediaLinkTerm(q types.Query) string {
-	if q.Kind == types.QueryMedia && (q.View == "spaces" || q.View == "broadcasts") {
-		return "url:/i/" + q.View + "/"
-	}
-	return ""
-}
-
-// Init parses search parameters. name is the comma-separated list of users
-// the search is restricted to, if any.
-func Init(params url.Values, name string) types.Query {
-	kind := types.QueryKind(params.Get("f"))
-	if !slices.Contains(types.QueryKinds, kind) {
-		kind = types.QueryTweets
-	}
-	q := types.Query{
-		Kind:     kind,
-		View:     params.Get("view"),
-		Text:     params.Get("q"),
-		Since:    params.Get("since"),
-		Until:    params.Get("until"),
-		MinLikes: utils.ValidateNumber(params.Get("min_faves")),
-	}
-	for _, f := range ValidFilters {
-		if params.Has("f-" + f) {
-			q.Filters = append(q.Filters, f)
+// Search rejects stale filter links before they can show unfiltered results.
+func Search(params url.Values, name string) (types.Query, bool) {
+	for key := range params {
+		if strings.HasPrefix(key, "f-") || strings.HasPrefix(key, "e-") || strings.HasPrefix(key, "i-") ||
+			key == "since" || key == "until" || key == "min_faves" || key == "view" {
+			return types.Query{}, false
 		}
-		if params.Has("e-" + f) {
-			q.Excludes = append(q.Excludes, f)
+	}
+	q := types.Query{Kind: types.QueryKind(params.Get("f")), Text: strings.TrimSpace(params.Get("q"))}
+	switch q.Kind {
+	case "", "live", types.QueryTweets:
+		q.Kind = types.QueryTweets
+	case types.QueryTop, types.QueryCommunitySearch, types.QueryCommunities, types.QueryCommunitiesLatest:
+		if name != "" {
+			return types.Query{}, false
 		}
+	default:
+		return types.Query{}, false
 	}
 	if name != "" {
 		q.FromUser = strings.Split(name, ",")
 	}
-	return q
+	for _, word := range searchTokens(q.Text) {
+		op, value, ok := strings.Cut(strings.TrimPrefix(strings.ToLower(word), "-"), ":")
+		if !ok {
+			continue
+		}
+		switch op {
+		case "filter", "include", "since", "until", "min_faves", "min_retweets", "min_replies", "place", "conversation_id", "quoted_tweet_id", "url", "max_id", "to", "lang":
+			return types.Query{}, false
+		case "from":
+			handle := strings.TrimPrefix(value, "@")
+			if (q.Kind != types.QueryTweets && q.Kind != types.QueryCommunitiesLatest) || name != "" || strings.HasPrefix(word, "-") || !utils.ValidHandle(handle) {
+				return types.Query{}, false
+			}
+			if !slices.Contains(q.FromUser, handle) {
+				q.FromUser = append(q.FromUser, handle)
+			}
+		}
+	}
+	return q, true
 }
 
 func Media(name, view string) types.Query {
-	q := types.Query{
-		Kind:         types.QueryMedia,
-		FromUser:     []string{name},
-		View:         view,
-		ProfileMedia: true,
-	}
-	if MediaLinkTerm(q) == "" {
-		q.Filters = []string{"twimg", "native_video"}
-		q.Sep = "OR"
-	}
-	return q
+	return types.Query{Kind: types.QueryMedia, FromUser: []string{name}, View: view}
 }
 
 func Articles(name string) types.Query {
@@ -87,107 +73,19 @@ func Reposts(name string) types.Query {
 	return types.Query{Kind: types.QueryReposts, FromUser: []string{name}}
 }
 
-// Param renders q as a Twitter search string. maxID, if set, pages
-// backwards from that tweet ID instead of using q.Until.
-func Param(q types.Query, maxID string) string {
-	if q.Kind == types.QueryUsers {
-		return q.Text
-	}
-
-	var param string
-	if len(q.FromUser) > 0 {
-		param = "(from:" + strings.Join(q.FromUser, " OR from:") + ")"
-	}
-
-	if term := MediaLinkTerm(q); term != "" {
-		param += " " + term
-	} else if len(q.FromUser) > 0 && (q.Kind == types.QueryPosts || q.ProfileMedia) {
-		param += " (filter:self_threads OR -filter:replies)"
-	}
-
-	if !slices.Contains(q.Excludes, "nativeretweets") {
-		param += " include:nativeretweets"
-	}
-
-	var filters []string
-	for _, f := range q.Filters {
-		filters = append(filters, "filter:"+f)
-	}
-	for _, e := range q.Excludes {
-		if e == "nativeretweets" {
-			continue
-		}
-		filters = append(filters, "-filter:"+e)
-	}
-	for _, i := range q.Includes {
-		filters = append(filters, "include:"+i)
-	}
-
-	var result string
-	if len(filters) > 0 {
-		result = strings.TrimSpace(param + " (" + strings.Join(filters, " "+q.Sep+" ") + ")")
-	} else {
-		result = strings.TrimSpace(param)
-	}
-
-	if q.Since != "" {
-		result += " since:" + q.Since
-	}
-	if q.Until != "" && maxID == "" {
-		result += " until:" + q.Until
-	}
-	if q.MinLikes != "" {
-		result += " min_faves:" + q.MinLikes
-	}
-	if q.Text != "" {
-		if result != "" {
-			result += " " + q.Text
-		} else {
-			result = q.Text
-		}
-	}
-	if result != "" && maxID != "" {
-		result += " max_id:" + maxID
-	}
-	return result
-}
-
-// URL renders q as the query string of a nitter search URL, without "?".
+// URL preserves the active tab and search text across pagination.
 func URL(q types.Query) string {
-	var params []string
-	if q.View != "" {
-		params = append(params, "view="+utils.EncodeURL(q.View))
-	}
-
-	// media doubles as the profile media tab, where f isn't part of the URL scheme
-	switch {
-	case q.Kind == types.QueryTweets, q.Kind == types.QueryUsers, q.Kind == types.QueryLists,
-		q.Kind == types.QueryCommunitySearch, q.Kind == types.QueryCommunities, q.Kind == types.QueryCommunitiesLatest,
-		q.Kind == types.QueryTop, q.Kind == types.QueryMedia && !q.ProfileMedia:
-		params = append(params, "f="+string(q.Kind))
+	switch q.Kind {
+	case types.QueryMedia:
+		if q.View != "" {
+			return "view=" + utils.EncodeURL(q.View)
+		}
+	case types.QueryTweets, types.QueryTop, types.QueryCommunitySearch, types.QueryCommunities, types.QueryCommunitiesLatest:
+		result := "f=" + string(q.Kind)
 		if q.Text != "" {
-			params = append(params, "q="+utils.EncodeURL(q.Text))
+			result += "&q=" + utils.EncodeURL(q.Text)
 		}
-		for _, f := range q.Filters {
-			params = append(params, "f-"+f+"=on")
-		}
-		for _, e := range q.Excludes {
-			params = append(params, "e-"+e+"=on")
-		}
-		for _, i := range q.Includes {
-			if i != "nativeretweets" {
-				params = append(params, "i-"+i+"=on")
-			}
-		}
-		if q.Since != "" {
-			params = append(params, "since="+q.Since)
-		}
-		if q.Until != "" {
-			params = append(params, "until="+q.Until)
-		}
-		if q.MinLikes != "" {
-			params = append(params, "min_faves="+q.MinLikes)
-		}
+		return result
 	}
-	return strings.Join(params, "&")
+	return ""
 }

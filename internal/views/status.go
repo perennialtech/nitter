@@ -5,13 +5,10 @@ package views
 import (
 	"html/template"
 	"slices"
-	"strconv"
 
-	"github.com/perennialtech/nitter/internal/flags"
 	"github.com/perennialtech/nitter/internal/formatters"
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/types"
-	"github.com/perennialtech/nitter/internal/utils"
 )
 
 func renderMoreReplies(thread types.Chain) template.HTML {
@@ -150,10 +147,6 @@ func RenderConversation(conv types.Conversation, p *prefs.Prefs, path string, so
 		if len(conv.Replies.Content) > 0 || conv.Replies.Bottom != "" {
 			rest = append(rest, renderReplySort(sort))
 			rest = append(rest, RenderReplies(conv.Replies, p, path, conv.Tweet, sort))
-		}
-		if flags.GuestAuth && len(conv.Before.Content) == 0 {
-			link := "/search?q=" + utils.EncodeURL("conversation_id:"+strconv.FormatInt(conv.Tweet.ID, 10))
-			rest = append(rest, exec("searchReplies", link))
 		}
 	}
 	if !p.HideRelated && slices.ContainsFunc(conv.Replies.Content, func(c types.Chain) bool {
