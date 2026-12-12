@@ -9,7 +9,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -42,13 +41,11 @@ func gqlReq(endpoint string, vars obj) apiReq {
 	return request(endpoint, q)
 }
 
-var handlePattern = regexp.MustCompile("^[a-zA-Z0-9_]{1,15}$")
-
 // FxTwitter can serve timelines by ID even when its handle lookup fails.
 // X embeds two profile records in the public page. Only the full record
 // carries the display name. Read the JSON strings without executing scripts.
 func publicProfile(ctx context.Context, handle string) (types.User, error) {
-	if !handlePattern.MatchString(handle) {
+	if !utils.ValidHandle(handle) {
 		return types.User{}, nil
 	}
 	resp, err := doRequest(ctx, http.MethodGet, "https://x.com/"+handle, http.Header{"User-Agent": {"Nitter"}}, "", apiTimeout)
@@ -88,7 +85,7 @@ func publicProfile(ctx context.Context, handle string) (types.User, error) {
 				if u.Suspended {
 					return u, nil
 				}
-				if u.ID != "" && isDigits(u.ID) && u.Fullname != "" && strings.EqualFold(u.Username, handle) {
+				if utils.ValidateNumber(u.ID) != "" && u.Fullname != "" && strings.EqualFold(u.Username, handle) {
 					return u, nil
 				}
 			}
@@ -108,18 +105,9 @@ func GraphUser(ctx context.Context, username string) (types.User, error) {
 	return publicProfile(ctx, username)
 }
 
-func isDigits(s string) bool {
-	for _, c := range []byte(s) {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // GraphUserByID fetches a profile by user ID.
 func GraphUserByID(ctx context.Context, id string) (types.User, error) {
-	if id == "" || !isDigits(id) {
+	if utils.ValidateNumber(id) == "" {
 		return types.User{}, nil
 	}
 	u, err := fxUser(ctx, "id:"+id)
@@ -133,7 +121,7 @@ func GraphUserByID(ctx context.Context, id string) (types.User, error) {
 		return types.User{}, err
 	}
 	for _, thread := range tl.Content {
-		if t := thread[0]; t.Retweet == nil && handlePattern.MatchString(t.User.Username) {
+		if t := thread[0]; t.Retweet == nil && utils.ValidHandle(t.User.Username) {
 			return t.User, nil
 		}
 	}
@@ -483,7 +471,7 @@ func GraphFollowing(ctx context.Context, userID, after string) (types.Result[typ
 
 // TweetByRestID fetches a single post for embeds and thread fallbacks.
 func TweetByRestID(ctx context.Context, id string) (*types.Tweet, error) {
-	if id == "" || !isDigits(id) {
+	if utils.ValidateNumber(id) == "" {
 		return nil, nil
 	}
 	js, err := fxGet(ctx, "status", "status/"+id, nil, false)
@@ -502,7 +490,7 @@ func TweetByRestID(ctx context.Context, id string) (*types.Tweet, error) {
 }
 
 func conversation(ctx context.Context, id, after string, mode types.RankingMode) (*types.Conversation, error) {
-	if id == "" || !isDigits(id) {
+	if utils.ValidateNumber(id) == "" {
 		return nil, nil
 	}
 	conv, err := fxConversation(ctx, id, mode, after)
@@ -708,7 +696,7 @@ func GraphUserSearch(ctx context.Context, q types.Query, after string) (types.Re
 	}
 	res := types.Result[types.User]{Query: q, Beginning: after == ""}
 	handle := strings.TrimPrefix(strings.TrimSpace(q.Text), "@")
-	if after != "" || !handlePattern.MatchString(handle) {
+	if after != "" || !utils.ValidHandle(handle) {
 		return res, types.ErrUnavailable
 	}
 	u, err := GraphUser(ctx, handle)
@@ -732,7 +720,7 @@ func PhotoRail(ctx context.Context, id string) (types.PhotoRail, error) {
 
 // GraphArticle fetches the rich text and media attached to a post.
 func GraphArticle(ctx context.Context, id string) (*types.Article, error) {
-	if id == "" || !isDigits(id) {
+	if utils.ValidateNumber(id) == "" {
 		return nil, nil
 	}
 	js, err := fxGet(ctx, "status", "status/"+id, nil, false)

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/perennialtech/nitter/internal/api"
 	"github.com/perennialtech/nitter/internal/cache"
 	"github.com/perennialtech/nitter/internal/flags"
@@ -210,19 +212,19 @@ func (s *Server) statusRoutes() {
 		}
 		ctx, p := c.r.Context(), c.prefs()
 		var (
-			g     group
+			g     errgroup.Group
 			conv  *types.Conversation
 			notes types.BirdwatchNotes
 		)
-		g.go_(func() (err error) {
+		g.Go(func() (err error) {
 			conv, err = api.Tweet(ctx, id, "", types.RankingRelevance)
 			return err
 		})
-		g.go_(func() (err error) {
+		g.Go(func() (err error) {
 			notes, err = api.GraphBirdwatchNotes(ctx, id)
 			return err
 		})
-		if err := g.wait(); err != nil {
+		if err := g.Wait(); err != nil {
 			return err
 		}
 		var tweet *types.Tweet

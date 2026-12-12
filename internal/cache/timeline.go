@@ -3,6 +3,7 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -97,35 +98,10 @@ func TimelineKindFor(q types.Query) types.TimelineKind {
 	}
 }
 
-func threadMatches(thread types.Tweets, q types.Query) bool {
-	for _, t := range thread {
-		if query.MatchesQuery(t, q) {
-			return true
-		}
-	}
-	return false
-}
-
 type indexedThread struct {
-	idx    int
+	user   int
+	id     int64
 	thread types.Tweets
-}
-
-func dedupeThreads(threads []indexedThread) []indexedThread {
-	seen := make(map[int64]struct{}, len(threads))
-	out := make([]indexedThread, 0, len(threads))
-	for _, item := range threads {
-		id := itemID(item.thread)
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, item)
-	}
-	return out
 }
 
 func filteredTimelineKey(q types.Query, kind types.TimelineKind, names []string, after string) string {
@@ -136,7 +112,6 @@ func filteredTimelineKey(q types.Query, kind types.TimelineKind, names []string,
 
 func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 	kind types.TimelineKind, after string) (types.Timeline, error) {
-	q.Text = query.ApplySearchOperators(&q, q.Text)
 	fetchKind := kind
 	if kind == types.TimelineMedia {
 		fetchKind = types.TimelineTweets
@@ -154,11 +129,9 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 
 	result := types.Timeline{Beginning: after == "", Query: q}
 
-	var states []multiUserState
-	if decoded, ok := decodeMultiUserCursor(after); ok {
-		states = decoded
-	} else {
-		seenIDs := map[string]struct{}{}
+	states, ok := decodeMultiUserCursor(after)
+	if !ok {
+		seenIDs := map[string]bool{}
 		for _, name := range names {
 			if len(states) >= MaxMultiUsers {
 				break
@@ -167,13 +140,10 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 			if err != nil {
 				return types.Timeline{}, err
 			}
-			if id == "" || id == "suspended" {
+			if id == "" || id == "suspended" || seenIDs[id] {
 				continue
 			}
-			if _, ok := seenIDs[id]; ok {
-				continue
-			}
-			seenIDs[id] = struct{}{}
+			seenIDs[id] = true
 			states = append(states, multiUserState{UserID: id, Cut: math.MaxInt64})
 		}
 	}
@@ -181,17 +151,13 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 		return result, nil
 	}
 
-	var displayed []types.Tweets
+	match := query.Matcher(q)
 	truncated := false
-	failed := false
-
 	for range maxRounds {
 		var candidates []indexedThread
-		pages := make([]string, len(states))
-		counts := make([]int, len(states))
-		failedBefore := failed
-		failed = false
-
+		seen := make(map[int64]bool)
+		next := make([]string, len(states))
+		pending := make([]int, len(states))
 		for i, state := range states {
 			if state.Exhausted {
 				continue
@@ -201,90 +167,50 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 				if ctx.Err() != nil {
 					return types.Timeline{}, ctx.Err()
 				}
-				failed = true
+				result.Failed = true
 				continue
 			}
 			for _, thread := range profile.Tweets.Content {
 				id := itemID(thread)
-				if id <= 0 {
+				if id <= 0 || id >= state.Cut || !slices.ContainsFunc(thread, match) {
 					continue
 				}
-				if id < state.Cut && threadMatches(thread, q) {
-					candidates = append(candidates, indexedThread{idx: i, thread: thread})
-					counts[i]++
+				pending[i]++
+				if !seen[id] {
+					seen[id] = true
+					candidates = append(candidates, indexedThread{i, id, thread})
 				}
 			}
-			if profile.Tweets.Bottom == "" || profile.Tweets.Bottom == state.Cursor {
-				states[i].Exhausted = true
-			}
-			pages[i] = profile.Tweets.Bottom
+			next[i] = profile.Tweets.Bottom
+			states[i].Exhausted = next[i] == "" || next[i] == state.Cursor
 		}
 
-		candidates = dedupeThreads(candidates)
-		slices.SortStableFunc(candidates, func(a, b indexedThread) int {
-			idA, idB := itemID(a.thread), itemID(b.thread)
-			switch {
-			case idA > idB:
-				return -1
-			case idA < idB:
-				return 1
-			default:
-				return 0
-			}
-		})
-
-		remaining := multiUserPageSize - len(displayed)
-		take := min(remaining, len(candidates))
-		if len(candidates) > take {
-			truncated = true
-		}
-
-		shown := make([]int, len(states))
-		shownMin := make([]int64, len(states))
-		for i := range shownMin {
-			shownMin[i] = math.MaxInt64
-		}
-		for _, item := range candidates[:take] {
-			displayed = append(displayed, item.thread)
-			shown[item.idx]++
-			if id := itemID(item.thread); id < shownMin[item.idx] {
-				shownMin[item.idx] = id
-			}
+		slices.SortFunc(candidates, func(a, b indexedThread) int { return cmp.Compare(b.id, a.id) })
+		remaining := multiUserPageSize - len(result.Content)
+		truncated = len(candidates) > remaining
+		for _, item := range candidates[:min(remaining, len(candidates))] {
+			result.Content = append(result.Content, item.thread)
+			pending[item.user]--
+			// Newest first, so the last displayed ID is the next cutoff.
+			states[item.user].Cut = item.id
 		}
 
 		progressed := false
-		for i := range states {
-			if shown[i] > 0 && shownMin[i] < states[i].Cut {
-				states[i].Cut = shownMin[i]
-			}
-			if shown[i] == counts[i] {
-				if !states[i].Exhausted && states[i].Cursor != pages[i] {
-					states[i].Cursor = pages[i]
-					progressed = true
-				}
+		for i, state := range states {
+			if pending[i] == 0 && !state.Exhausted && state.Cursor != next[i] {
+				states[i].Cursor = next[i]
+				progressed = true
 			}
 		}
-
-		if len(displayed) >= multiUserPageSize {
-			break
-		}
-		failed = failed || failedBefore
-		if failed || !progressed {
+		if len(result.Content) == multiUserPageSize || result.Failed || !progressed {
 			break
 		}
 	}
 
-	result.Content = displayed
-	result.Failed = failed
-
-	hasMore := truncated
-	for _, state := range states {
-		if !state.Exhausted && state.Cursor != "" {
-			hasMore = true
-			break
-		}
-	}
-	if hasMore && (len(displayed) > 0 || filtered) {
+	hasMore := truncated || slices.ContainsFunc(states, func(s multiUserState) bool {
+		return !s.Exhausted && s.Cursor != ""
+	})
+	if hasMore && (len(result.Content) > 0 || filtered) {
 		result.Bottom = encodeMultiUserCursor(states)
 	}
 	return result, nil
@@ -292,31 +218,27 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 
 // MultiUserTimeline fetches and merges timelines for names, applying local search
 // operators and filters with singleflight deduplication and short-TTL caching.
-func MultiUserTimeline(ctx context.Context, q types.Query, names []string,
-	kind types.TimelineKind, after string) (types.Timeline, error) {
-	qCopy := q
-	qCopy.Text = query.ApplySearchOperators(&qCopy, qCopy.Text)
-	filtered := query.HasSearchInput(qCopy) || qCopy.Kind == types.QueryMedia
+func MultiUserTimeline(ctx context.Context, q types.Query, names []string, after string) (types.Timeline, error) {
+	kind := TimelineKindFor(q)
+	q.Text = query.ApplySearchOperators(&q, q.Text)
+	filtered := query.HasSearchInput(q) || q.Kind == types.QueryMedia
 	if !filtered || len(names) == 0 || entries == nil {
 		return fetchMultiUserTimeline(ctx, q, names, kind, after)
 	}
 
-	key := filteredTimelineKey(qCopy, kind, names, after)
+	key := filteredTimelineKey(q, kind, names, after)
 	tl, err := cached(ctx, key, func() (types.Timeline, time.Duration, error) {
 		tl, err := fetchMultiUserTimeline(ctx, q, names, kind, after)
-		if err != nil {
-			return tl, 0, err
-		}
 		cacheable := !tl.Failed || after != ""
 		if cacheable && (len(tl.Content) > 0 || (after != "" && tl.Bottom != "")) {
-			return tl, filteredSearchCacheTime, nil
+			return tl, filteredSearchCacheTime, err
 		}
-		return tl, 0, nil
+		return tl, 0, err
 	})
 	if err != nil {
 		return types.Timeline{}, err
 	}
-	tl.Query = qCopy
+	tl.Query = q
 	return tl, nil
 }
 
@@ -331,7 +253,6 @@ func UserMediaTimeline(ctx context.Context, userID, name string, q types.Query, 
 			profile.Tweets.Query = q
 			return profile, err
 		}
-		useFallback = true
 	}
 
 	fq := q
@@ -340,7 +261,7 @@ func UserMediaTimeline(ctx context.Context, userID, name string, q types.Query, 
 		fq.Filters = []string{"twimg", "native_video"}
 		fq.Sep = "OR"
 	}
-	tl, err := MultiUserTimeline(ctx, fq, []string{name}, types.TimelineMedia, fallbackCursor)
+	tl, err := MultiUserTimeline(ctx, fq, []string{name}, fallbackCursor)
 	if err != nil {
 		return types.Profile{}, err
 	}
@@ -367,13 +288,10 @@ func TweetSearch(ctx context.Context, q types.Query, after string) (types.Timeli
 	key := searchPageKey(q, after)
 	tl, err := cached(ctx, key, func() (types.Timeline, time.Duration, error) {
 		tl, err := lookupTweetSearch(ctx, q, after)
-		if err != nil {
-			return tl, 0, err
-		}
 		if len(tl.Content) > 0 {
-			return tl, searchPageCacheTime, nil
+			return tl, searchPageCacheTime, err
 		}
-		return tl, 0, nil
+		return tl, 0, err
 	})
 	if err != nil {
 		return types.Timeline{}, err

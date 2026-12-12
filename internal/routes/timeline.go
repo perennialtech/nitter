@@ -16,6 +16,7 @@ import (
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
+	"github.com/perennialtech/nitter/internal/utils"
 	"github.com/perennialtech/nitter/internal/views"
 )
 
@@ -64,34 +65,8 @@ func (c *ctx) timelineQuery(tab, name, mediaView string) types.Query {
 	return types.Query{Kind: types.QueryPosts, FromUser: []string{name}}
 }
 
-// group runs functions concurrently and returns the first error.
-type group struct {
-	wg  sync.WaitGroup
-	mu  sync.Mutex
-	err error
-}
-
-func (g *group) go_(f func() error) {
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
-		if err := f(); err != nil {
-			g.mu.Lock()
-			if g.err == nil {
-				g.err = err
-			}
-			g.mu.Unlock()
-		}
-	}()
-}
-
-func (g *group) wait() error {
-	g.wg.Wait()
-	return g.err
-}
-
 func searchTweets(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
-	names := append([]string(nil), q.FromUser...)
+	names := slices.Clone(q.FromUser)
 	for _, name := range query.ParseFromUsers(q.Text, cache.MaxMultiUsers) {
 		if len(names) >= cache.MaxMultiUsers {
 			break
@@ -101,30 +76,28 @@ func searchTweets(ctx context.Context, q types.Query, after string) (types.Timel
 		}
 	}
 
-	if rest, ok := strings.CutPrefix(after, cache.MultiUserCursorPrefix); ok && len(names) > 0 {
-		tl, err := cache.MultiUserTimeline(ctx, q, names, cache.TimelineKindFor(q), rest)
-		if err != nil {
-			return types.Timeline{}, err
+	cursor, local := strings.CutPrefix(after, cache.MultiUserCursorPrefix)
+	var upstreamErr error
+	if !local || len(names) == 0 {
+		tl, err := cache.TweetSearch(ctx, q, after)
+		if len(names) == 0 || !(errors.Is(err, types.ErrNoSessions) || errors.Is(err, types.ErrRateLimited) || errors.Is(err, types.ErrUnavailable)) {
+			return tl, err
 		}
-		tl.Query.Text = q.Text
-		if tl.Bottom != "" {
-			tl.Bottom = cache.MultiUserCursorPrefix + tl.Bottom
-		}
-		return tl, nil
+		upstreamErr = err
+		cursor = ""
 	}
-
-	tl, err := cache.TweetSearch(ctx, q, after)
-	if err != nil && (errors.Is(err, types.ErrNoSessions) || errors.Is(err, types.ErrRateLimited) || errors.Is(err, types.ErrUnavailable)) && len(names) > 0 {
-		fb, ferr := cache.MultiUserTimeline(ctx, q, names, cache.TimelineKindFor(q), "")
-		if ferr == nil {
-			fb.Query.Text = q.Text
-			if fb.Bottom != "" {
-				fb.Bottom = cache.MultiUserCursorPrefix + fb.Bottom
-			}
-			return fb, nil
+	tl, err := cache.MultiUserTimeline(ctx, q, names, cursor)
+	if err != nil {
+		if upstreamErr != nil {
+			return types.Timeline{}, upstreamErr
 		}
+		return types.Timeline{}, err
 	}
-	return tl, err
+	tl.Query.Text = q.Text
+	if tl.Bottom != "" {
+		tl.Bottom = cache.MultiUserCursorPrefix + tl.Bottom
+	}
+	return tl, nil
 }
 
 func fetchProfile(ctx context.Context, after string, q types.Query,
@@ -281,7 +254,7 @@ func (s *Server) timelineRoutes() {
 
 	s.get("/@name/about/?", func(c *ctx) error {
 		name := c.param("name")
-		if !allIn(name, isUsernameChar) {
+		if !allIn(name, utils.IsUsernameChar) {
 			return errPass
 		}
 		info, err := cache.AccountInfo(c.r.Context(), name, true)
@@ -299,7 +272,7 @@ func (s *Server) timelineRoutes() {
 
 	s.get("/@name/@kind/?", func(c *ctx) error {
 		name, kind := c.param("name"), c.param("kind")
-		if kind != "followers" && kind != "following" || !allIn(name, isUsernameChar) {
+		if kind != "followers" && kind != "following" || !allIn(name, utils.IsUsernameChar) {
 			return errPass
 		}
 		ctx := c.r.Context()
@@ -344,7 +317,7 @@ func (s *Server) timelineRoutes() {
 		name, tab := c.param("name"), c.param("tab")
 		if strings.Contains(name, ".") ||
 			slices.Contains([]string{"pic", "gif", "video", "search", "settings", "login", "intent", "i"}, name) ||
-			!allIn(name, func(b byte) bool { return isUsernameChar(b) || b == ',' }) ||
+			!allIn(name, func(b byte) bool { return utils.IsUsernameChar(b) || b == ',' }) ||
 			!slices.Contains([]string{"with_replies", "media", "search", "articles", "reposts", ""}, tab) ||
 			// articles and reposts can't be approximated by search, so
 			// multi-user timelines don't support them

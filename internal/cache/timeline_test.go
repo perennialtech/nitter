@@ -59,7 +59,7 @@ func TestMultiUserTimelineFilterPaginateAndDedupe(t *testing.T) {
 	results := make([]types.Timeline, 2)
 	for i := range results {
 		wg.Go(func() {
-			tl, err := MultiUserTimeline(t.Context(), q, []string{"alice"}, types.TimelineTweets, "")
+			tl, err := MultiUserTimeline(t.Context(), q, []string{"alice"}, "")
 			if err != nil {
 				t.Errorf("MultiUserTimeline: %v", err)
 			}
@@ -83,7 +83,7 @@ func TestMultiUserTimelineFilterPaginateAndDedupe(t *testing.T) {
 	}
 
 	// Second call hits filtered timeline cache
-	if _, err := MultiUserTimeline(t.Context(), q, []string{"alice"}, types.TimelineTweets, ""); err != nil {
+	if _, err := MultiUserTimeline(t.Context(), q, []string{"alice"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if p1Calls.Load() != 1 {
@@ -190,7 +190,7 @@ func TestMultiUserTimelinePartialFailure(t *testing.T) {
 	}
 
 	q := types.Query{Kind: types.QueryTweets, Text: "ok"}
-	tl, err := MultiUserTimeline(context.Background(), q, []string{"good", "broken"}, types.TimelineTweets, "")
+	tl, err := MultiUserTimeline(context.Background(), q, []string{"good", "broken"}, "")
 	if err != nil {
 		t.Fatalf("MultiUserTimeline returned error on partial failure: %v", err)
 	}
@@ -203,11 +203,51 @@ func TestMultiUserTimelinePartialFailure(t *testing.T) {
 
 	// Failed first page must not be cached.
 	before := calls
-	_, err = MultiUserTimeline(context.Background(), q, []string{"good", "broken"}, types.TimelineTweets, "")
+	_, err = MultiUserTimeline(context.Background(), q, []string{"good", "broken"}, "")
 	if err != nil {
 		t.Fatalf("second MultiUserTimeline error: %v", err)
 	}
 	if calls == before {
 		t.Fatalf("failed first-page MultiUserTimeline should not have been cached")
+	}
+}
+
+func TestMergedTimelineResumesEachUser(t *testing.T) {
+	origID, origTweets := lookupUserID, lookupUserTweets
+	t.Cleanup(func() { lookupUserID, lookupUserTweets = origID, origTweets })
+	lookupUserID = func(_ context.Context, name string) (string, error) { return name, nil }
+	lookupUserTweets = func(_ context.Context, id string, _ types.TimelineKind, cursor string, _ bool) (types.Profile, error) {
+		var p types.Profile
+		if cursor == "" {
+			p.Tweets.Bottom = "next"
+			// Both users have post 31, followed by alternating IDs.
+			p.Tweets.Content = []types.Tweets{{{ID: 31}}}
+			first := int64(30)
+			if id == "b" {
+				first--
+			}
+			for n := first; n > 0; n -= 2 {
+				p.Tweets.Content = append(p.Tweets.Content, types.Tweets{{ID: n}})
+			}
+		}
+		return p, nil
+	}
+	cursor := ""
+	want := int64(31)
+	for _, size := range []int{20, 11} {
+		tl, err := MultiUserTimeline(t.Context(), types.Query{}, []string{"a", "b"}, cursor)
+		if err != nil || len(tl.Content) != size {
+			t.Fatalf("got %d threads, want %d: %v", len(tl.Content), size, err)
+		}
+		for _, thread := range tl.Content {
+			if thread[0].ID != want {
+				t.Fatalf("got post %d, want %d", thread[0].ID, want)
+			}
+			want--
+		}
+		cursor = tl.Bottom
+	}
+	if cursor != "" {
+		t.Fatal("exhausted timeline still has a cursor")
 	}
 }

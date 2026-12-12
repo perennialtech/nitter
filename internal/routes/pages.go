@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/perennialtech/nitter/internal/api"
 	"github.com/perennialtech/nitter/internal/auth"
 	"github.com/perennialtech/nitter/internal/cache"
@@ -20,10 +22,10 @@ import (
 )
 
 func (s *Server) trends(ctx context.Context) (tab1, tab2 []types.Trend, err error) {
-	var g group
-	g.go_(func() (err error) { tab1, err = api.Trends(ctx, s.cfg.TrendsTab1Woeid, s.cfg.TrendsMaxItems); return })
-	g.go_(func() (err error) { tab2, err = api.Trends(ctx, s.cfg.TrendsTab2Woeid, s.cfg.TrendsMaxItems); return })
-	err = g.wait()
+	var g errgroup.Group
+	g.Go(func() (err error) { tab1, err = api.Trends(ctx, s.cfg.TrendsTab1Woeid, s.cfg.TrendsMaxItems); return })
+	g.Go(func() (err error) { tab2, err = api.Trends(ctx, s.cfg.TrendsTab2Woeid, s.cfg.TrendsMaxItems); return })
+	err = g.Wait()
 	return
 }
 

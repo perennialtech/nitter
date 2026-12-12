@@ -16,6 +16,7 @@ import (
 
 	"github.com/perennialtech/nitter/internal/config"
 	"github.com/perennialtech/nitter/internal/prefs"
+	"github.com/perennialtech/nitter/internal/utils"
 )
 
 // maxBody limits POST bodies; the only forms are the settings pages.
@@ -73,7 +74,7 @@ func compilePattern(p string) *regexp.Regexp {
 		switch c := p[i]; c {
 		case '@':
 			j := i + 1
-			for j < len(p) && (isAlnum(p[j]) || p[j] == '_') {
+			for j < len(p) && utils.IsUsernameChar(p[j]) {
 				j++
 			}
 			b.WriteString("(?P<" + p[i+1:j] + ">[^/]+)")
@@ -308,8 +309,7 @@ func allIn(s string, ok func(byte) bool) bool {
 	return true
 }
 
-func isUsernameChar(c byte) bool { return isAlnum(c) || c == '_' }
-func isDigit(c byte) bool        { return c >= '0' && c <= '9' }
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // isTweetID reports whether s is a valid tweet or note ID.
 func isTweetID(s string) bool {

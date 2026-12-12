@@ -253,6 +253,22 @@ func ExtractUsername(raw string) string {
 	return ""
 }
 
+func IsUsernameChar(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_'
+}
+
+func ValidHandle(name string) bool {
+	if len(name) == 0 || len(name) > 15 {
+		return false
+	}
+	for i := range name {
+		if !IsUsernameChar(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateNumber returns value if it's all ASCII digits, and "" otherwise.
 func ValidateNumber(value string) string {
 	for i := 0; i < len(value); i++ {

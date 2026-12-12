@@ -206,9 +206,10 @@ const (
 	QueryCommunitiesLatest QueryKind = "communitiesLatest"
 )
 
+// QueryKinds excludes profile-only tabs for articles and reposts.
 var QueryKinds = []QueryKind{
 	QueryPosts, QueryReplies, QueryMedia, QueryUsers, QueryTweets, QueryUserList,
-	QueryFollowers, QueryFollowing, QueryLists, QueryTop, QueryArticles, QueryReposts,
+	QueryFollowers, QueryFollowing, QueryLists, QueryTop,
 	QueryCommunitySearch, QueryCommunities, QueryCommunitiesLatest,
 }
 

@@ -59,37 +59,37 @@ func TestMatchesQuery(t *testing.T) {
 		ReplyID: 0,
 	}
 
-	if !MatchesQuery(tweet, types.Query{Text: "go"}) {
+	if !Matcher(types.Query{Text: "go"})(tweet) {
 		t.Fatal("expected word-boundary match for 'go'")
 	}
-	if MatchesQuery(tweet, types.Query{Text: "launch"}) {
+	if Matcher(types.Query{Text: "launch"})(tweet) {
 		t.Fatal("expected 'launch' not to match substring of 'Launching'")
 	}
-	if !MatchesQuery(tweet, types.Query{Text: `"release chart"`}) {
+	if !Matcher(types.Query{Text: `"release chart"`})(tweet) {
 		t.Fatal("expected alt text match")
 	}
-	if !MatchesQuery(tweet, types.Query{Text: "rust OR go -python"}) {
+	if !Matcher(types.Query{Text: "rust OR go -python"})(tweet) {
 		t.Fatal("expected OR group with exclusion to match")
 	}
-	if MatchesQuery(tweet, types.Query{Text: "go -today"}) {
+	if Matcher(types.Query{Text: "go -today"})(tweet) {
 		t.Fatal("expected excluded term to reject tweet")
 	}
-	if !MatchesQuery(tweet, types.Query{
+	if !Matcher(types.Query{
 		Since:    "2026-06-01",
 		Until:    "2026-06-30",
 		MinLikes: "50",
 		Filters:  []string{"images", "links", "mentions"},
 		Excludes: []string{"replies", "retweets"},
-	}) {
+	})(tweet) {
 		t.Fatal("expected filters, dates, and min_faves to match")
 	}
-	if MatchesQuery(tweet, types.Query{MinLikes: "51"}) {
+	if Matcher(types.Query{MinLikes: "51"})(tweet) {
 		t.Fatal("expected min_faves=51 to reject tweet with 50 likes")
 	}
-	if MatchesQuery(tweet, types.Query{Since: "2026-06-16"}) {
+	if Matcher(types.Query{Since: "2026-06-16"})(tweet) {
 		t.Fatal("expected since after tweet date to reject tweet")
 	}
-	if !MatchesQuery(tweet, types.Query{Filters: []string{"native_video", "twimg"}, Sep: "OR"}) {
+	if !Matcher(types.Query{Filters: []string{"native_video", "twimg"}, Sep: "OR"})(tweet) {
 		t.Fatal("expected OR filter separator to match photo tweet")
 	}
 
@@ -101,7 +101,7 @@ func TestMatchesQuery(t *testing.T) {
 			Media: []types.Media{{Kind: types.VideoMedia, Video: types.Video{Title: "clip"}}},
 		},
 	}
-	if !MatchesQuery(rt, types.Query{Filters: []string{"native_video", "retweets"}}) {
+	if !Matcher(types.Query{Filters: []string{"native_video", "retweets"}})(rt) {
 		t.Fatal("expected retweet to match native_video and retweets filters")
 	}
 }

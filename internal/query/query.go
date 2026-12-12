@@ -39,10 +39,6 @@ func Init(params url.Values, name string) types.Query {
 	if !slices.Contains(types.QueryKinds, kind) {
 		kind = types.QueryTweets
 	}
-	// articles and reposts are internal tab kinds, not valid search filters
-	if kind == types.QueryArticles || kind == types.QueryReposts {
-		kind = types.QueryTweets
-	}
 	q := types.Query{
 		Kind:     kind,
 		View:     params.Get("view"),
@@ -99,16 +95,8 @@ func Param(q types.Query, maxID string) string {
 	}
 
 	var param string
-	for i, user := range q.FromUser {
-		if i == 0 {
-			param = "("
-		}
-		param += "from:" + user
-		if i < len(q.FromUser)-1 {
-			param += " OR "
-		} else {
-			param += ")"
-		}
+	if len(q.FromUser) > 0 {
+		param = "(from:" + strings.Join(q.FromUser, " OR from:") + ")"
 	}
 
 	if term := MediaLinkTerm(q); term != "" {

@@ -17,13 +17,9 @@ import (
 	"github.com/perennialtech/nitter/internal/views"
 )
 
-func searchUsername(s string) bool {
-	return len(s) > 0 && len(s) <= 15 && allIn(s, isUsernameChar)
-}
-
 func multipleHandles(q string) bool {
 	handles := strings.Split(q, ",")
-	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !searchUsername(h) })
+	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !utils.ValidHandle(h) })
 }
 
 func (s *Server) searchRoutes() {
@@ -55,7 +51,7 @@ func (s *Server) searchRoutes() {
 				break
 			}
 			handle, mentioned := strings.CutPrefix(strings.TrimSpace(q), "@")
-			if searchUsername(handle) {
+			if utils.ValidHandle(handle) {
 				if mentioned {
 					return c.redirect("/" + handle)
 				}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/perennialtech/nitter/internal/types"
 	"github.com/perennialtech/nitter/internal/utils"
@@ -15,14 +16,6 @@ func addUnique(list *[]string, value string) {
 	if value != "" && !slices.Contains(*list, value) {
 		*list = append(*list, value)
 	}
-}
-
-func isUsernameChar(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
-}
-
-func isWordChar(b byte) bool {
-	return isUsernameChar(b)
 }
 
 func isISODate(s string) bool {
@@ -42,38 +35,33 @@ func isISODate(s string) bool {
 
 func searchTokens(text string) []string {
 	var tokens []string
-	var cur strings.Builder
+	start := 0
 	quoted := false
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if c == '"' {
+	for i := range len(text) {
+		switch text[i] {
+		case '"':
 			quoted = !quoted
-			cur.WriteByte(c)
-		} else if !quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-			if cur.Len() > 0 {
-				tokens = append(tokens, cur.String())
-				cur.Reset()
+		case ' ', '\t', '\n', '\r':
+			if !quoted {
+				if i > start {
+					tokens = append(tokens, text[start:i])
+				}
+				start = i + 1
 			}
-		} else {
-			cur.WriteByte(c)
 		}
 	}
-	if cur.Len() > 0 {
-		tokens = append(tokens, cur.String())
+	if start < len(text) {
+		tokens = append(tokens, text[start:])
 	}
 	return tokens
-}
-
-func cleanTerm(token string) string {
-	return strings.Trim(token, `"`)
 }
 
 func containsTerm(haystack, term string) bool {
 	if term == "" {
 		return true
 	}
-	startsWord := isWordChar(term[0])
-	endsWord := isWordChar(term[len(term)-1])
+	startsWord := utils.IsUsernameChar(term[0])
+	endsWord := utils.IsUsernameChar(term[len(term)-1])
 	for start := 0; start < len(haystack); {
 		idx := strings.Index(haystack[start:], term)
 		if idx < 0 {
@@ -87,7 +75,7 @@ func containsTerm(haystack, term string) bool {
 		if pos+len(term) < len(haystack) {
 			after = haystack[pos+len(term)]
 		}
-		if (!startsWord || !isWordChar(before)) && (!endsWord || !isWordChar(after)) {
+		if (!startsWord || !utils.IsUsernameChar(before)) && (!endsWord || !utils.IsUsernameChar(after)) {
 			return true
 		}
 		start = pos + 1
@@ -111,17 +99,7 @@ func ParseFromUsers(text string, limit int) []string {
 			continue
 		}
 		name := strings.TrimPrefix(token[5:], "@")
-		if len(name) == 0 || len(name) > 15 {
-			continue
-		}
-		valid := true
-		for i := range name {
-			if !isUsernameChar(name[i]) {
-				valid = false
-				break
-			}
-		}
-		if !valid {
+		if !utils.ValidHandle(name) {
 			continue
 		}
 		key := strings.ToLower(name)
@@ -142,39 +120,36 @@ func ParseFromUsers(text string, limit int) []string {
 func ApplySearchOperators(q *types.Query, text string) string {
 	var words []string
 	for _, token := range searchTokens(text) {
-		low := strings.ToLower(token)
-		switch {
-		case strings.HasPrefix(low, "from:"):
+		op, val, found := strings.Cut(strings.ToLower(token), ":")
+		if !found {
+			words = append(words, token)
 			continue
-		case strings.HasPrefix(low, "-filter:"):
-			val := low[8:]
+		}
+		switch op {
+		case "from":
+			continue
+		case "-filter":
 			if slices.Contains(ValidFilters, val) {
 				addUnique(&q.Excludes, val)
 			}
-		case strings.HasPrefix(low, "filter:"):
-			val := low[7:]
+		case "filter":
 			if slices.Contains(ValidFilters, val) {
 				addUnique(&q.Filters, val)
 			}
-		case strings.HasPrefix(low, "-include:"):
-			val := low[9:]
+		case "-include":
 			addUnique(&q.Excludes, val)
-		case strings.HasPrefix(low, "include:"):
-			val := low[8:]
+		case "include":
 			addUnique(&q.Includes, val)
-		case strings.HasPrefix(low, "since:"):
-			val := low[6:]
+		case "since":
 			if isISODate(val) {
 				q.Since = val
 			}
-		case strings.HasPrefix(low, "until:"):
-			val := low[6:]
+		case "until":
 			if isISODate(val) {
 				q.Until = val
 			}
-		case strings.HasPrefix(low, "min_faves:"):
-			val := utils.ValidateNumber(low[10:])
-			if val != "" {
+		case "min_faves":
+			if utils.ValidateNumber(val) != "" {
 				q.MinLikes = val
 			}
 		default:
@@ -184,98 +159,63 @@ func ApplySearchOperators(q *types.Query, text string) string {
 	return strings.Join(words, " ")
 }
 
-func effectiveMediaTweet(t *types.Tweet) *types.Tweet {
-	if len(t.Media) == 0 && t.Card == nil && t.Retweet != nil {
-		return t.Retweet
+func writeSearchText(b *strings.Builder, t *types.Tweet, depth int) {
+	if depth > 2 {
+		return
 	}
-	return t
-}
-
-func hasPhoto(t *types.Tweet) bool {
-	src := effectiveMediaTweet(t)
-	return src.HasPhotos() || (src.Card != nil && src.Card.Image != "")
-}
-
-func hasVideo(t *types.Tweet) bool {
-	return effectiveMediaTweet(t).HasVideos()
-}
-
-func hasGif(t *types.Tweet) bool {
-	return effectiveMediaTweet(t).HasGifs()
-}
-
-func hasMedia(t *types.Tweet) bool {
-	src := effectiveMediaTweet(t)
-	return len(src.Media) > 0 || (src.Card != nil && (src.Card.Image != "" || src.Card.Video != nil))
-}
-
-func tweetSearchText(t *types.Tweet, depth int) string {
-	if t == nil || depth > 2 {
-		return ""
-	}
-	var b strings.Builder
 	b.WriteString(t.Text)
-	if t.Card != nil {
+	add := func(text string) {
 		b.WriteByte(' ')
-		b.WriteString(t.Card.Title)
-		b.WriteByte(' ')
-		b.WriteString(t.Card.Text)
-		b.WriteByte(' ')
-		b.WriteString(t.Card.Dest)
-		b.WriteByte(' ')
-		b.WriteString(t.Card.URL)
+		b.WriteString(text)
+	}
+	if c := t.Card; c != nil {
+		add(c.Title)
+		add(c.Text)
+		add(c.Dest)
+		add(c.URL)
 	}
 	if t.Poll != nil {
 		for _, opt := range t.Poll.Options {
-			b.WriteByte(' ')
-			b.WriteString(opt)
+			add(opt)
 		}
 	}
 	for _, m := range t.Media {
 		switch m.Kind {
 		case types.PhotoMedia:
-			b.WriteByte(' ')
-			b.WriteString(m.Photo.AltText)
+			add(m.Photo.AltText)
 		case types.VideoMedia:
-			b.WriteByte(' ')
-			b.WriteString(m.Video.Title)
-			b.WriteByte(' ')
-			b.WriteString(m.Video.Description)
+			add(m.Video.Title)
+			add(m.Video.Description)
 		case types.GifMedia:
-			b.WriteByte(' ')
-			b.WriteString(m.Gif.AltText)
+			add(m.Gif.AltText)
 		}
 	}
-	if t.Retweet != nil {
-		b.WriteByte(' ')
-		b.WriteString(tweetSearchText(t.Retweet, depth+1))
+	for _, nested := range []*types.Tweet{t.Retweet, t.Quote} {
+		if nested != nil {
+			b.WriteByte(' ')
+			writeSearchText(b, nested, depth+1)
+		}
 	}
-	if t.Quote != nil {
-		b.WriteByte(' ')
-		b.WriteString(tweetSearchText(t.Quote, depth+1))
-	}
-	return b.String()
 }
 
-func matchesFilter(t *types.Tweet, filter string) bool {
+func matchesFilter(t *types.Tweet, filter string, text func() string) bool {
+	src := t
+	if len(t.Media) == 0 && t.Card == nil && t.Retweet != nil {
+		src = t.Retweet
+	}
 	switch filter {
 	case "media", "twimg":
-		return hasMedia(t)
+		return len(src.Media) > 0 || src.Card != nil && (src.Card.Image != "" || src.Card.Video != nil)
 	case "images":
-		return hasPhoto(t)
+		return src.HasPhotos() || src.Card != nil && src.Card.Image != ""
 	case "videos", "consumer_video":
-		return hasVideo(t) || hasGif(t)
+		return src.HasVideos() || src.HasGifs()
 	case "native_video":
-		return hasVideo(t)
+		return src.HasVideos()
 	case "spaces":
-		src := effectiveMediaTweet(t)
-		text := strings.ToLower(tweetSearchText(t, 0))
-		return (src.Card != nil && src.Card.Kind == types.CardAudiospace) ||
-			strings.Contains(text, "twitter.com/i/spaces/") ||
-			strings.Contains(text, "/i/spaces/")
+		return src.Card != nil && src.Card.Kind == types.CardAudiospace || strings.Contains(text(), "/i/spaces/")
 	case "links":
-		text := strings.ToLower(tweetSearchText(t, 0))
-		return t.Card != nil || strings.Contains(text, "http://") || strings.Contains(text, "https://")
+		return t.Card != nil || strings.Contains(text(), "http://") || strings.Contains(text(), "https://")
 	case "news":
 		return t.Card != nil && t.Card.URL != ""
 	case "quote":
@@ -292,125 +232,91 @@ func matchesFilter(t *types.Tweet, filter string) bool {
 }
 
 func matchesToken(haystack, token string) bool {
-	if token == "" {
-		return true
-	}
 	if urlPart, ok := strings.CutPrefix(token, "url:"); ok {
-		return urlPart == "" || strings.Contains(haystack, urlPart)
+		return strings.Contains(haystack, urlPart)
 	}
 	return containsTerm(haystack, token)
 }
 
-func matchesSearchText(t *types.Tweet, text string) bool {
-	if strings.TrimSpace(text) == "" {
-		return true
+// Matcher prepares local search terms once for all the tweets in a page.
+func Matcher(q types.Query) func(*types.Tweet) bool {
+	var groups [][]string
+	var group, excluded []string
+	if strings.TrimSpace(q.Text) == "" {
+		q.Text = ""
 	}
-	haystack := strings.ToLower(tweetSearchText(t, 0))
-	groups := [][]string{{}}
-	var excluded []string
-	for _, token := range searchTokens(text) {
-		low := strings.ToLower(token)
-		if low == "or" {
-			groups = append(groups, nil)
-		} else if len(token) > 1 && token[0] == '-' {
-			excluded = append(excluded, strings.ToLower(cleanTerm(token[1:])))
-		} else {
-			groups[len(groups)-1] = append(groups[len(groups)-1], strings.ToLower(cleanTerm(token)))
-		}
-	}
-
-	hasPositive := false
-	matched := false
-	for _, group := range groups {
-		if len(group) == 0 {
-			continue
-		}
-		hasPositive = true
-		allMatch := true
-		for _, term := range group {
-			if !matchesToken(haystack, term) {
-				allMatch = false
-				break
+	for _, token := range searchTokens(strings.ToLower(q.Text)) {
+		switch {
+		case token == "or":
+			if len(group) > 0 {
+				groups = append(groups, group)
+				group = nil
 			}
-		}
-		if allMatch {
-			matched = true
-			break
-		}
-	}
-	if hasPositive && !matched {
-		return false
-	}
-
-	for _, term := range excluded {
-		if term != "" && matchesToken(haystack, term) {
-			return false
-		}
-	}
-	return true
-}
-
-// MatchesQuery reports whether tweet satisfies q's local search filters, date range,
-// minimum likes, and keyword/operator text.
-func MatchesQuery(tweet *types.Tweet, q types.Query) bool {
-	if tweet == nil {
-		return false
-	}
-	if len(q.Since) == 10 && !tweet.Time.IsZero() && tweet.Time.UTC().Format("2006-01-02") < q.Since {
-		return false
-	}
-	if len(q.Until) == 10 && !tweet.Time.IsZero() && tweet.Time.UTC().Format("2006-01-02") > q.Until {
-		return false
-	}
-	if q.MinLikes != "" {
-		if minLikes, err := strconv.Atoi(q.MinLikes); err == nil && tweet.Stats.Likes < minLikes {
-			return false
-		}
-	}
-
-	if term := MediaLinkTerm(q); term != "" {
-		haystack := strings.ToLower(tweetSearchText(tweet, 0))
-		if !matchesToken(haystack, strings.ToLower(term)) {
-			return false
-		}
-	}
-
-	if !matchesSearchText(tweet, q.Text) {
-		return false
-	}
-
-	if len(q.Filters) > 0 {
-		if q.Sep == "OR" {
-			ok := false
-			for _, f := range q.Filters {
-				if matchesFilter(tweet, f) {
-					ok = true
-					break
-				}
+		case len(token) > 1 && token[0] == '-':
+			if term := strings.Trim(token[1:], `"`); term != "" {
+				excluded = append(excluded, term)
 			}
-			if !ok {
+		default:
+			group = append(group, strings.Trim(token, `"`))
+		}
+	}
+	if len(group) > 0 {
+		groups = append(groups, group)
+	}
+	media := MediaLinkTerm(q)
+	minLikes, likesErr := strconv.Atoi(q.MinLikes)
+	return func(t *types.Tweet) bool {
+		if t == nil || likesErr == nil && t.Stats.Likes < minLikes {
+			return false
+		}
+		if !t.Time.IsZero() && (len(q.Since) == 10 || len(q.Until) == 10) {
+			date := t.Time.UTC().Format(time.DateOnly)
+			if len(q.Since) == 10 && date < q.Since || len(q.Until) == 10 && date > q.Until {
 				return false
 			}
-		} else {
-			for _, f := range q.Filters {
-				if !matchesFilter(tweet, f) {
+		}
+
+		// A media filter alone needs no text. Other filters share one expansion.
+		var haystack string
+		text := func() string {
+			if haystack == "" {
+				var b strings.Builder
+				writeSearchText(&b, t, 0)
+				haystack = strings.ToLower(b.String())
+			}
+			return haystack
+		}
+		matches := func(term string) bool { return matchesToken(text(), term) }
+		if media != "" && !matches(media) || slices.ContainsFunc(excluded, matches) {
+			return false
+		}
+		if len(groups) > 0 && !slices.ContainsFunc(groups, func(terms []string) bool {
+			for _, term := range terms {
+				if !matches(term) {
 					return false
 				}
 			}
-		}
-	}
-
-	for _, f := range q.Excludes {
-		if matchesFilter(tweet, f) {
+			return true
+		}) {
 			return false
 		}
-	}
-
-	for _, f := range q.Includes {
-		if !matchesFilter(tweet, f) {
+		filter := func(f string) bool { return matchesFilter(t, f, text) }
+		if slices.ContainsFunc(q.Excludes, filter) {
 			return false
 		}
+		for _, f := range q.Includes {
+			if !filter(f) {
+				return false
+			}
+		}
+		if q.Sep == "OR" && len(q.Filters) > 0 {
+			return slices.ContainsFunc(q.Filters, filter)
+		}
+		for _, f := range q.Filters {
+			if !filter(f) {
+				return false
+			}
+		}
+		return true
 	}
-
-	return true
 }

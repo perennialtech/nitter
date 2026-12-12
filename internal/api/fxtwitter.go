@@ -411,7 +411,7 @@ func pageParams(count int, after string) []param {
 
 // fxUser fetches a profile. handle is a username, or "id:<rest_id>".
 func fxUser(ctx context.Context, handle string) (types.User, error) {
-	if !handlePattern.MatchString(handle) && !(strings.HasPrefix(handle, "id:") && isDigits(handle[3:])) {
+	if !utils.ValidHandle(handle) && !(strings.HasPrefix(handle, "id:") && utils.ValidateNumber(handle[3:]) != "") {
 		return types.User{}, nil
 	}
 	js, err := fxGet(ctx, "profile", "profile/"+handle, nil, true)
@@ -425,7 +425,7 @@ func fxUser(ctx context.Context, handle string) (types.User, error) {
 		return types.User{}, &fxError{"FxTwitter profile: 404 Not Found"}
 	}
 	u := parseFxUser(js.Get("user"))
-	if u.ID == "" || !isDigits(u.ID) || !handlePattern.MatchString(u.Username) {
+	if utils.ValidateNumber(u.ID) == "" || !utils.ValidHandle(u.Username) {
 		return types.User{}, &fxError{"FxTwitter profile: missing user"}
 	}
 	return u, nil
