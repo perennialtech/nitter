@@ -1,15 +1,6 @@
 // @license http://www.gnu.org/licenses/agpl-3.0.html AGPL-3.0
 // SPDX-License-Identifier: AGPL-3.0-only
 
-function insertBeforeLast(node, elem) {
-  const topRef = node.querySelector(":scope > .top-ref");
-  if (topRef) {
-    topRef.before(elem);
-  } else {
-    node.append(elem);
-  }
-}
-
 function getLoadMore(doc) {
   return doc.querySelector(".show-more:not(.timeline-item)");
 }
@@ -22,7 +13,7 @@ function showTimelineEnd(loadMore, masonry) {
   const end = document.createElement("h2");
   end.className = "timeline-end";
   end.textContent = "No more items";
-  footer.appendChild(end);
+  footer.append(end);
   loadMore.replaceWith(footer);
 }
 
@@ -31,8 +22,7 @@ function getHrefs(selector) {
 }
 
 function getTweetId(item) {
-  const m = item.querySelector(".tweet-link")?.getAttribute("href")?.match(/\/status\/(\d+)/);
-  return m ? m[1] : "";
+  return item.querySelector(".tweet-link")?.getAttribute("href")?.match(/\/status\/(\d+)/)?.[1] || "";
 }
 
 function isDuplicate(item, hrefs) {
@@ -51,13 +41,7 @@ class Masonry {
     };
     const size = container.dataset.colSize || "medium";
     this._targetWidth = colSizes[size] || colSizes.medium;
-    this.colHeights = [];
-    this.colCounts = [];
-    this.colCount = 0;
-    this._lastWidth = 0;
-    this._colWidthCache = 0;
-    this._items = [];
-    this._revealTimer = null;
+    this._items = [...container.querySelectorAll(".timeline-item")];
     this.container.classList.add("masonry-active");
 
     let resizeTimer;
@@ -93,11 +77,12 @@ class Masonry {
     }, 0);
   }
 
-  // Position items using current column state. Updates colHeights, colCounts, container height.
-  _position(items, heights, colWidth) {
+  // Measure the whole batch before writing positions to avoid layout thrashing.
+  _position(items) {
+    const heights = items.map(item => item.offsetHeight);
     for (let i = 0; i < items.length; i++) {
       const col = this._pickCol();
-      items[i].style.left = `${col * (colWidth + GAP)}px`;
+      items[i].style.left = `${col * (this.colWidth + GAP)}px`;
       items[i].style.top = `${this.colHeights[col]}px`;
       this.colHeights[col] += heights[i] + GAP;
       this.colCounts[col]++;
@@ -105,38 +90,29 @@ class Masonry {
     this.container.style.height = `${Math.max(0, ...this.colHeights)}px`;
   }
 
-  // Full reset and re-place all items.
-  _place(items, heights, n, colWidth) {
-    this.colHeights = new Array(n).fill(0);
-    this.colCounts = new Array(n).fill(0);
-    this.colCount = n;
-    this._position(items, heights, colWidth);
+  _place() {
+    this.colHeights = new Array(this.colCount).fill(0);
+    this.colCounts = new Array(this.colCount).fill(0);
+    this._position(this._items);
   }
 
   _rebuild() {
     const w = this.container.clientWidth;
-    const n = Math.max(1, Math.floor(w / this._targetWidth(w)));
-    if (n === this.colCount && w === this._lastWidth) return;
+    if (w === this.lastWidth) return;
+    const isFirst = this.lastWidth === undefined;
+    this.lastWidth = w;
+    this.colCount = Math.max(1, Math.floor(w / this._targetWidth(w)));
+    this.colWidth = Math.floor((w - GAP * (this.colCount - 1)) / this.colCount);
 
-    const isFirst = this.colCount === 0;
-
-    if (isFirst) {
-      this._items = [...this.container.querySelectorAll(".timeline-item")];
-    }
-
-    // Sort newest-first by tweet ID (snowflake IDs exceed Number precision, compare as strings).
+    // Snowflake IDs exceed Number precision, so compare decimal strings.
     this._items.sort((a, b) => {
       const idA = getTweetId(a), idB = getTweetId(b);
       if (idA.length !== idB.length) return idB.length - idA.length;
       return idB < idA ? -1 : idB > idA ? 1 : 0;
     });
 
-    // Pre-set widths BEFORE reading heights so measurements reflect the new column width.
-    const colWidth = this._colWidthCache = Math.floor((w - GAP * (n - 1)) / n);
-    for (const item of this._items) item.style.width = `${colWidth}px`;
-
-    this._place(this._items, this._items.map(item => item.offsetHeight), n, colWidth);
-    this._lastWidth = w;
+    for (const item of this._items) item.style.width = `${this.colWidth}px`;
+    this._place();
 
     if (isFirst) {
       if (this._observer) this._items.forEach(item => this._observer.observe(item));
@@ -153,27 +129,19 @@ class Masonry {
 
   // Re-read actual heights and re-place all items. Fixes drift after images load.
   syncHeights() {
-    this._place(this._items, this._items.map(item => item.offsetHeight), this.colCount, this._colWidthCache);
+    this._place();
     this._revealAll();
   }
 
-  // Batch-add items in three phases to avoid O(N) reflows:
-  //   1. writes: set widths, append all — no reads, no reflows
-  //   2. one read: batch offsetHeight
-  //   3. writes: assign columns, set left/top
   addAll(newItems) {
     if (!newItems.length) return;
-    const colWidth = this._colWidthCache;
-
     for (const item of newItems) {
-      item.style.width = `${colWidth}px`;
+      item.style.width = `${this.colWidth}px`;
       this.container.appendChild(item);
+      this._observer?.observe(item);
     }
-
-    this._position(newItems, newItems.map(item => item.offsetHeight), colWidth);
+    this._position(newItems);
     this._items.push(...newItems);
-
-    if (this._observer) newItems.forEach(item => this._observer.observe(item));
   }
 }
 
@@ -200,111 +168,90 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function handleScroll() {
-    if (loading || autoLoadFailed || html.scrollTop + html.clientHeight < html.scrollHeight - 3000) return;
-    const loadMore = getLoadMore(document);
-    if (!loadMore) return;
-    loadPage(loadMore, 0);
+    if (html.scrollTop + html.clientHeight >= html.scrollHeight - 3000) loadPage();
   }
 
   function fillViewport() {
     if (html.scrollHeight <= html.clientHeight + 1) handleScroll();
   }
 
-  function loadPage(loadMore, failed) {
-    loading = true;
-    loadMore.children[0].text = "Loading...";
-    const url = scrollURL(loadMore.children[0].href);
-
-    fetch(url)
-      .then(r => {
-        if (r.status === 204) return null;
-        if (r.status > 299) throw new Error("error");
-        return r.text();
-      })
-      .then(responseText => {
-        // 204 or an empty response means the previous page was the last one.
-        if (responseText === null || responseText.trim() === "") {
-          isTweet ? loadMore.remove() : showTimelineEnd(loadMore, masonry);
-          loading = false;
-          return;
-        }
-        const doc = new DOMParser().parseFromString(responseText, "text/html");
-        loadedPages.add(url);
-        loadMore.remove();
-
-        let added = 0;
-        if (masonry) {
-          masonry.syncHeights();
-          const newMasonry = doc.querySelector(".gallery-masonry");
-          if (newMasonry) {
-            const knownHrefs = getHrefs(".gallery-masonry .tweet-link");
-            const items = [...newMasonry.querySelectorAll(".timeline-item")].filter(item => !isDuplicate(item, knownHrefs));
-            added = items.length;
-            masonry.addAll(items);
-          }
-        } else {
-          const knownHrefs = getHrefs(`${itemClass} .tweet-link`);
-          for (const item of doc.querySelectorAll(itemClass)) {
-            if (isDuplicate(item, knownHrefs)) continue;
-            isTweet ? container.appendChild(item) : insertBeforeLast(container, item);
-            added++;
-          }
-        }
-
-        if (added > 0) {
-          container.querySelector(".timeline-none")?.remove();
-        }
-
-        loading = false;
-        // Some timeline routes return a footer in a 200 response when exhausted.
-        const footer = isTweet ? null : doc.querySelector(".timeline > .timeline-footer");
-        const next = getLoadMore(doc);
-        const repeated = next && loadedPages.has(scrollURL(next.children[0].href));
-        const pagination = next || footer;
-        if (pagination) {
-          isTweet ? container.appendChild(pagination) : insertBeforeLast(container, pagination);
-          if (masonry) pagination.classList.add("masonry-visible");
-          if (repeated) {
-            isTweet ? pagination.remove() : showTimelineEnd(pagination, masonry);
-          } else if (next) {
-            if (added >= 5) {
-              autoFollows = 0;
-              requestAnimationFrame(fillViewport);
-            } else if (autoFollows < 2) {
-              autoFollows++;
-              setTimeout(() => {
-                if (!loading && !autoLoadFailed) loadPage(next, 0);
-              }, 300);
-            } else {
-              requestAnimationFrame(fillViewport);
-            }
-          }
-        }
-      })
-      .catch(err => {
-        console.warn("Something went wrong.", err);
-        if (failed >= 10) {
-          autoLoadFailed = true;
-          loading = false;
-          loadMore.children[0].text = "Load more";
-          return;
-        }
-        const delay = Math.min(2000, 250 * (failed + 1));
-        setTimeout(() => loadPage(loadMore, failed + 1), delay);
-      });
+  function append(...items) {
+    const top = !isTweet && container.querySelector(":scope > .top-ref");
+    if (top) top.before(...items);
+    else container.append(...items);
   }
 
-  window.addEventListener("scroll", () => handleScroll());
-  window.addEventListener("load", () => {
-    const initialItems = document.querySelectorAll(itemClass).length;
-    if (getLoadMore(document) && (initialItems < 5 || document.querySelector(".timeline-none"))) {
-      setTimeout(() => {
-        const loadMore = getLoadMore(document);
-        if (loadMore && !loading && !autoLoadFailed) loadPage(loadMore, 0);
-      }, 300);
-      return;
+  async function loadPage(failed = 0) {
+    if (autoLoadFailed || (loading && !failed)) return;
+    const loadMore = getLoadMore(document);
+    if (!loadMore) return;
+    loading = true;
+    const link = loadMore.children[0];
+    link.text = "Loading...";
+    const url = scrollURL(link.href);
+    try {
+      const response = await fetch(url);
+      if (response.status > 299) throw new Error(`HTTP ${response.status}`);
+      const body = await response.text();
+      if (!body.trim()) {
+        isTweet ? loadMore.remove() : showTimelineEnd(loadMore, masonry);
+        loading = false;
+        return;
+      }
+
+      const doc = new DOMParser().parseFromString(body, "text/html");
+      loadedPages.add(url);
+      loadMore.remove();
+      const selector = masonry ? ".gallery-masonry .timeline-item" : itemClass;
+      const hrefs = getHrefs(masonry ? ".gallery-masonry .tweet-link" : `${itemClass} .tweet-link`);
+      const items = [...doc.querySelectorAll(selector)].filter(item => !isDuplicate(item, hrefs));
+      if (masonry) {
+        masonry.syncHeights();
+        masonry.addAll(items);
+      } else {
+        append(...items);
+      }
+      if (items.length) container.querySelector(".timeline-none")?.remove();
+
+      loading = false;
+      const next = getLoadMore(doc);
+      const pagination = next || (!isTweet && doc.querySelector(".timeline > .timeline-footer"));
+      if (!pagination) return;
+      append(pagination);
+      if (masonry) pagination.classList.add("masonry-visible");
+      if (!next) return;
+      if (loadedPages.has(scrollURL(next.children[0].href))) {
+        isTweet ? next.remove() : showTimelineEnd(next, masonry);
+        return;
+      }
+
+      if (items.length >= 5) autoFollows = 0;
+      else if (autoFollows < 2) {
+        autoFollows++;
+        setTimeout(loadPage, 300);
+        return;
+      }
+      requestAnimationFrame(fillViewport);
+    } catch (err) {
+      console.warn("Something went wrong.", err);
+      if (failed < 10) {
+        setTimeout(() => loadPage(failed + 1), Math.min(2000, 250 * (failed + 1)));
+      } else {
+        autoLoadFailed = true;
+        loading = false;
+        link.text = "Load more";
+      }
     }
-    fillViewport();
+  }
+
+  window.addEventListener("scroll", handleScroll);
+  window.addEventListener("load", () => {
+    if (!getLoadMore(document)) return;
+    if (document.querySelectorAll(itemClass).length < 5 || document.querySelector(".timeline-none")) {
+      setTimeout(loadPage, 300);
+    } else {
+      fillViewport();
+    }
   });
 });
 // @license-end
