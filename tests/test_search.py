@@ -8,14 +8,14 @@ active_tabs = [
     ['search?f=top&q=nasa', 'Top'],
     ['search?f=media&q=nasa', 'Media'],
     ['search?f=users&q=nasa', 'Users'],
-    ['search?f=lists&q=test', 'Lists'],
+    ['search?q=space%20exploration', 'Latest'],
     # unknown/hostile values fall back to Latest
     ['search?f=garbage&q=nasa', 'Latest'],
     ['search?f=%3Cscript%3E&q=nasa', 'Latest'],
-    # x.com URL compat: f=live/user/list (f=media/top match natively)
+    # x.com URL compat: f=live/user (f=media/top match natively)
     ['search?f=live&q=nasa', 'Latest'],
     ['search?f=user&q=nasa', 'Users'],
-    ['search?f=list&q=test', 'Lists'],
+    ['search?q=%E6%97%A5%E6%9C%AC', 'Latest'],
 ]
 
 results_pages = [
@@ -36,7 +36,7 @@ class SearchProductTest(BaseTestCase):
         self.open_nitter('search?f=tweets&q=nasa')
         tabs = self.find_elements(Search.tab_item)
         labels = [t.text.strip() for t in tabs]
-        self.assert_equal(labels, ['Tweets', 'Users', 'Lists', 'Communities', 'Top', 'Latest', 'Media'])
+        self.assert_equal(labels, ['Tweets', 'Users', 'Communities', 'Top', 'Latest', 'Media'])
 
     @parameterized.expand(results_pages)
     def test_results_render(self, page):
@@ -49,7 +49,7 @@ class SearchProductTest(BaseTestCase):
         self.assert_element('.tab-item a[href="?f=media&q=nasa"]')
         self.assert_element('.tab-item a[href="?f=tweets&q=nasa"]')
         self.assert_element('.tab-item a[href="?f=users&q=nasa"]')
-        self.assert_element('.tab-item a[href="?f=lists&q=nasa"]')
+        self.assert_element_not_present('.tab-item a[href="?f=lists&q=nasa"]')
 
     def test_show_more_preserves_kind(self):
         self.open_nitter('search?f=media&q=nasa')
@@ -74,41 +74,17 @@ class SearchProductTest(BaseTestCase):
         self.open_nitter('search?f=media&q=xkqzjwv_no_results_2026')
         self.assert_text('No items found', '.timeline-none')
 
-    def test_list_results_render(self):
-        self.open_nitter('search?f=lists&q=test')
-        self.assert_element('.timeline-item.list-result')
-        self.assert_element('.list-result .list-name')
-        self.assert_element('.list-result .list-members')
+    @parameterized.expand([['list'], ['lists'], ['lists&cursor=DAAC']])
+    def test_list_search_unavailable(self, kind):
+        self.open_nitter(f'search?f={kind}&q=test')
+        self.assert_text('List search is unavailable.', '.error-panel')
+        self.assert_element_not_present('.list-result')
 
-    def test_list_card_links_to_list(self):
-        self.open_nitter('search?f=lists&q=test')
-        href = self.get_attribute('.list-result .list-name', 'href')
-        self.assert_true('/i/lists/' in href, f'unexpected list link: {href}')
-
-    def test_list_row_clickable(self):
-        self.open_nitter('search?f=lists&q=test')
-        href = self.get_attribute('.list-result a.tweet-link', 'href')
-        self.assert_true('/i/lists/' in href, f'unexpected row link: {href}')
-
-    def test_list_avatar_links_to_user(self):
-        self.open_nitter('search?f=lists&q=test')
-        # the avatar link in a row must point at the user named in that row
-        row = '.list-result:has(a.facepile-link)'
-        self.assert_element(f'{row} a.facepile-link > img')
-        href = self.get_attribute(f'{row} a.facepile-link', 'href')
-        ctx = self.get_text(f'{row} .list-result-context')
-        mentioned = ctx.split('@')[-1].strip()
-        self.assert_true(href.endswith('/' + mentioned),
-                         f'avatar link {href} does not match @{mentioned}')
-
-    def test_list_pagination_preserves_kind(self):
-        self.open_nitter('search?f=lists&q=test')
-        href = self.get_attribute('.show-more a', 'href')
-        self.assert_true('f=lists' in href, f'f=lists missing from: {href}')
-
-    def test_list_garbage_cursor_no_crash(self):
-        self.open_nitter('search?f=lists&q=test&cursor=DAAC')
-        self.assert_element(Search.tab_active)
+    def test_default_phrase_search(self):
+        self.open_nitter('search?q=space%20exploration')
+        self.assert_element_present('.search-field input[name="f"][value="tweets"]')
+        self.assert_element_present('.search-field input[name="q"][value="space exploration"]')
+        self.assert_element_not_present('.error-panel')
 
     def test_media_view_tabs_present(self):
         self.open_nitter('search?f=media&q=nasa')

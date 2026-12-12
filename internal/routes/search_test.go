@@ -32,3 +32,25 @@ func TestHashtagRedirect(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileAndRetiredSearchRoutes(t *testing.T) {
+	s := &Server{cfg: &config.Config{StaticDir: t.TempDir()}}
+	s.searchRoutes()
+	for _, tc := range []struct {
+		query    string
+		status   int
+		location string
+	}{
+		{"q=%40NASA", http.StatusSeeOther, "/NASA"},
+		{"q=NASA,github", http.StatusSeeOther, "/NASA,github"},
+		{"f=users&q=NASA,github", http.StatusSeeOther, "/NASA,github"},
+		{"f=lists&q=test", http.StatusNotFound, ""},
+		{"f=list&q=test&cursor=abc", http.StatusNotFound, ""},
+	} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/search?"+tc.query, nil))
+		if w.Code != tc.status || w.Header().Get("Location") != tc.location {
+			t.Errorf("%s: got %d, %q", tc.query, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
