@@ -41,15 +41,7 @@ func RenderUserCard(u types.User, p *prefs.Prefs, info types.AccountInfo) templa
 		},
 	}
 	if u.Location != "" {
-		place, link := formatters.Location(u.Location)
-		switch {
-		case len(link) > 1:
-		case strings.Contains(place, "://"):
-			link = place
-		default:
-			link = ""
-		}
-		d["Place"], d["PlaceURL"] = place, link
+		d["Place"], d["PlaceURL"] = formatters.Location(u.Location)
 	}
 	if u.Website != "" {
 		website := formatters.ReplaceURLs(u.Website, p, "")

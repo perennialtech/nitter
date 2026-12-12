@@ -2,7 +2,6 @@
 package routes
 
 import (
-	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -17,13 +16,9 @@ import (
 	"github.com/perennialtech/nitter/internal/views"
 )
 
-func searchUsername(s string) bool {
-	return len(s) > 0 && len(s) <= 15 && allIn(s, isUsernameChar)
-}
-
 func multipleHandles(q string) bool {
 	handles := strings.Split(q, ",")
-	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !searchUsername(h) })
+	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !query.IsHandle(h) })
 }
 
 func (s *Server) searchRoutes() {
@@ -41,21 +36,26 @@ func (s *Server) searchRoutes() {
 			title += " (" + q + ")"
 		}
 
-		sq := query.Init(c.query, "")
-		switch c.param("f") {
-		case "":
-			// Leave phrases and unmatched names on post search, which can
-			// fall back to community posts when FxTwitter is unavailable.
-			if len(sq.Filters) != 0 || len(sq.Excludes) != 0 || sq.Since != "" ||
-				sq.Until != "" || sq.MinLikes != "" || c.cursor() != "" {
-				break
+		mode := c.param("f")
+		handle, mentioned := strings.CutPrefix(strings.TrimSpace(q), "@")
+		if mode == "users" || mode == "user" {
+			if query.IsHandle(handle) {
+				return c.redirect("/" + handle)
 			}
-			if q == "" {
-				sq.Kind = types.QueryUsers
-				break
+			if multipleHandles(q) {
+				return c.redirect("/" + q)
 			}
-			handle, mentioned := strings.CutPrefix(strings.TrimSpace(q), "@")
-			if searchUsername(handle) {
+			return c.fail(http.StatusNotFound, "Enter an exact handle to open a profile.")
+		}
+		sq, ok := query.Search(c.query, "")
+		if !ok {
+			if mode == "list" || mode == "lists" || mode == "media" {
+				return c.fail(http.StatusNotFound, "This search is unavailable.")
+			}
+			return c.fail(http.StatusBadRequest, "Search community posts or use from:handle with a keyword.")
+		}
+		if (mode == "" || mentioned && sq.Kind == types.QueryTweets) && c.cursor() == "" {
+			if query.IsHandle(handle) {
 				if mentioned {
 					return c.redirect("/" + handle)
 				}
@@ -65,47 +65,42 @@ func (s *Server) searchRoutes() {
 			} else if multipleHandles(q) {
 				return c.redirect("/" + q)
 			}
-		case "user":
-			sq.Kind = types.QueryUsers
-		case "list", "lists":
-			return c.fail(http.StatusNotFound, "List search is unavailable.")
 		}
-		// media searches support view modes, defaulting like /user/media
-		if sq.Kind == types.QueryMedia {
-			sq.View = c.mediaView(p)
+		if s.cfg.GuestAuth && len(sq.FromUser) == 0 {
+			return c.fail(http.StatusNotFound, "Community search requires account sessions.")
 		}
-
-		switch sq.Kind {
-		case types.QueryCommunitySearch, types.QueryCommunities, types.QueryCommunitiesLatest:
-			if s.cfg.GuestAuth {
-				return c.fail(http.StatusNotFound, "Community search requires account sessions")
-			}
-			return c.communitySearch(sq, title)
-		case types.QueryUsers:
-			if multipleHandles(q) {
-				return c.redirect("/" + q)
-			}
-			users, err := api.GraphUserSearch(ctx, sq, c.cursor())
-			if errors.Is(err, types.ErrUnavailable) {
-				return c.fail(http.StatusServiceUnavailable, "People search is unavailable. Try an exact handle or search posts.")
-			}
+		var body template.HTML
+		var empty bool
+		var rss string
+		path := c.r.URL.EscapedPath()
+		if sq.Kind == types.QueryCommunitySearch {
+			results, err := api.GraphCommunitySearch(ctx, sq, c.cursor())
 			if err != nil {
 				return err
 			}
-			return c.page(views.RenderUserSearch(users, p), views.PageOpts{TitleText: title})
-		case types.QueryTweets, types.QueryTop, types.QueryMedia:
+			empty = len(results.Content) == 0
+			body = views.RenderTimelineCommunities(results, p, path)
+		} else {
 			tweets, err := searchTweets(ctx, sq, c.cursor())
 			if err != nil {
 				return err
 			}
-			var rss string
-			if s.cfg.EnableRSSSearch {
+			empty = len(tweets.Content) == 0
+			body = views.RenderTimelineTweets(tweets, p, path, nil)
+			if s.cfg.EnableRSSSearch && sq.Text != "" {
 				rss = "/search/rss?" + query.URL(sq)
 			}
-			return c.page(views.RenderTweetSearch(tweets, p, c.fullPath(), nil),
-				views.PageOpts{TitleText: title, RSS: rss})
 		}
-		return c.fail(http.StatusNotFound, "Invalid search")
+		if c.param("scroll") != "" {
+			if empty {
+				return c.status(http.StatusNoContent)
+			}
+			return c.html(http.StatusOK, string(body))
+		}
+		if sq.Text == "" {
+			body = ""
+		}
+		return c.page(views.RenderSearchResults(sq, body), views.PageOpts{TitleText: title, RSS: rss})
 	})
 
 	s.get("/hashtag/@hash", func(c *ctx) error {
@@ -118,33 +113,4 @@ func (s *Server) searchRoutes() {
 		return c.text(http.StatusOK, "application/opensearchdescription+xml",
 			views.GenerateOpenSearchXML(s.cfg.Title, s.cfg.Hostname, u))
 	})
-}
-
-func (c *ctx) communitySearch(q types.Query, title string) error {
-	ctx, after, p := c.r.Context(), c.cursor(), c.prefs()
-	path := c.r.URL.EscapedPath()
-	var body template.HTML
-	var empty bool
-	if q.Kind == types.QueryCommunitySearch {
-		results, err := api.GraphCommunitySearch(ctx, q, after)
-		if err != nil {
-			return err
-		}
-		body = views.RenderTimelineCommunities(results, p, path)
-		empty = len(results.Content) == 0
-	} else {
-		results, err := api.GraphCommunityPostSearch(ctx, q, after)
-		if err != nil {
-			return err
-		}
-		body = views.RenderTimelineTweets(results, p, path, nil)
-		empty = len(results.Content) == 0
-	}
-	if c.param("scroll") != "" {
-		if empty {
-			return c.status(http.StatusNoContent)
-		}
-		return c.html(http.StatusOK, string(body))
-	}
-	return c.page(views.RenderCommunitySearch(q, body), views.PageOpts{TitleText: title})
 }

@@ -79,36 +79,6 @@
 </div>
 {{- end}}
 
-{{- define "listCard" -}}
-<div class="timeline-item list-result">
-  <a class="tweet-link" href="{{url .URL}}"></a>
-  <a class="list-result-banner" href="{{url .URL}}">{{with .R.List.Banner}}{{genImg . $.P}}{{end}}</a>
-  <div class="list-result-body">
-    <div class="list-result-title fullname-and-username">
-      <a class="list-name fullname" href="{{url .URL}}">{{.R.List.Name}}</a>
-      <span class="list-members">{{.Members}}</span>
-    </div>
-    <div class="list-result-context">
-      {{- if .R.FollowersContext}}
-      {{- range .Facepiles}}
-      {{- if .Href}}<a class="facepile-link" href="{{url .Href}}">{{genImg .Pic $.P "list-facepile"}}</a>
-      {{- else}}{{genImg .Pic $.P "list-facepile"}}{{end}}
-      {{- end}}
-      <span>{{range $i, $w := .Words}}{{if $i}} {{end}}{{if $w.Username}}<a href="/{{$w.Username}}">{{$w.Word}}</a>{{else}}{{$w.Word}}{{end}}{{end}}</span>
-      {{- else}}
-      {{- if .R.Owner.Username}}<a class="facepile-link" href="/{{.R.Owner.Username}}">{{genImg .OwnerPic .P "list-facepile"}}</a>
-      {{- else}}{{genImg .OwnerPic .P "list-facepile"}}{{end}}
-      {{- linkUser .R.Owner "fullname"}}
-      {{- linkUser .R.Owner "username"}}
-      {{- end}}
-    </div>
-    {{- with .R.List.Description}}
-    <div class="list-result-description">{{.}}</div>
-    {{- end}}
-  </div>
-</div>
-{{- end}}
-
 {{- define "timelineTweets" -}}
 <div class="{{.Class}}">
   {{- .Newer}}

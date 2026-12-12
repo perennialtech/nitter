@@ -31,6 +31,18 @@ func hashString(s string) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
+// A single page can contain matches without a next-page cursor. Min-Id
+// still needs an identifier for feed readers and the RSS cache.
+func feedCursor(tl types.Timeline) string {
+	if tl.Bottom == "" && len(tl.Content) > 0 {
+		last := tl.Content[len(tl.Content)-1]
+		if len(last) > 0 {
+			return strconv.FormatInt(last[len(last)-1].ID, 10)
+		}
+	}
+	return tl.Bottom
+}
+
 func (c *ctx) timelineRss(q types.Query) (types.Rss, error) {
 	name := c.param("name")
 	after := c.cursor()
@@ -63,7 +75,7 @@ func (c *ctx) timelineRss(q types.Query) (types.Rss, error) {
 		return types.Rss{}, nil
 	}
 	feed := views.RenderTimelineRss(profile, c.s.cfg, p, len(users) > 1)
-	return types.Rss{Feed: feed, Cursor: profile.Tweets.Bottom}, nil
+	return types.Rss{Feed: feed, Cursor: feedCursor(profile.Tweets)}, nil
 }
 
 func (c *ctx) communityNotesRss(translate bool) (types.Rss, error) {
@@ -71,15 +83,7 @@ func (c *ctx) communityNotesRss(translate bool) (types.Rss, error) {
 	if err != nil {
 		return types.Rss{}, err
 	}
-	// These timelines have no cursor and the cache treats an empty one as a
-	// miss, so the oldest tweet ID stands in for Min-Id.
-	cursor := tl.Bottom
-	if len(cursor) < 3 && len(tl.Content) > 0 {
-		if last := tl.Content[len(tl.Content)-1]; len(last) > 0 {
-			cursor = strconv.FormatInt(last[len(last)-1].ID, 10)
-		}
-	}
-	return types.Rss{Feed: views.RenderCommunityNotesRss(tl.Content, c.s.cfg, c.prefs(), translate), Cursor: cursor}, nil
+	return types.Rss{Feed: views.RenderCommunityNotesRss(tl.Content, c.s.cfg, c.prefs(), translate), Cursor: feedCursor(tl)}, nil
 }
 
 func (c *ctx) respRss(rss types.Rss, page string) error {
@@ -124,9 +128,9 @@ func (s *Server) rssRoutes() {
 		if len(c.param("q")) > 200 {
 			return c.fail(http.StatusBadRequest, "Search input too long.")
 		}
-		q := query.Init(c.query, "")
-		if q.Kind != types.QueryTweets && q.Kind != types.QueryTop && q.Kind != types.QueryMedia {
-			return c.fail(http.StatusBadRequest, "Only Tweet searches are allowed for RSS feeds.")
+		q, ok := query.Search(c.query, "")
+		if !ok || q.Kind == types.QueryCommunitySearch || q.Text == "" {
+			return c.fail(http.StatusBadRequest, "This search feed is unavailable.")
 		}
 		cursor := c.cursor()
 		key := rssKey("search", hashString(query.URL(q)), cursor)
@@ -135,8 +139,8 @@ func (s *Server) rssRoutes() {
 			if err != nil {
 				return types.Rss{}, err
 			}
-			feed := views.RenderSearchRss(tweets.Content, q.Text, query.URL(q), s.cfg, c.prefs())
-			return types.Rss{Feed: feed, Cursor: tweets.Bottom}, nil
+			feed := views.RenderSearchRss(tweets.Content, q, s.cfg, c.prefs())
+			return types.Rss{Feed: feed, Cursor: feedCursor(tweets)}, nil
 		})
 	})
 
@@ -181,6 +185,9 @@ func (s *Server) rssRoutes() {
 		q := c.timelineQuery(tab, name, "")
 		searchKey := ""
 		if tab == "search" {
+			if q.Kind == "" || q.Text == "" {
+				return c.fail(http.StatusBadRequest, "Profile search feeds require keywords.")
+			}
 			searchKey = ":" + hashString(query.URL(q))
 		}
 		return c.cachedRss(rssKey(tab, name+searchKey, c.cursor()), "User", func() (types.Rss, error) {

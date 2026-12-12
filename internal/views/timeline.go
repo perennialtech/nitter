@@ -6,7 +6,6 @@ import (
 	"html/template"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/perennialtech/nitter/internal/formatters"
@@ -37,27 +36,6 @@ func getQuery(q types.Query) string {
 		result += "&"
 	}
 	return result
-}
-
-func getSearchMaxID(results types.Timeline) string {
-	if results.Query.Kind != types.QueryTweets || len(results.Content) == 0 ||
-		results.Query.Until == "" {
-		return ""
-	}
-	lastThread := results.Content[len(results.Content)-1]
-	if len(lastThread) == 0 || lastThread[len(lastThread)-1].ID == 0 {
-		return ""
-	}
-	last := lastThread[len(lastThread)-1].ID
-	// 2000000 is the minimum decrement to guarantee no result overlap
-	maxID := last - 2_000_000
-	if maxID <= 0 {
-		maxID = last - 1
-	}
-	if maxID > 0 {
-		return "maxid:" + strconv.FormatInt(maxID, 10)
-	}
-	return ""
 }
 
 // RenderToTop renders the scroll-to-top link; focus is its href ("#" in Nim).
@@ -155,69 +133,6 @@ func RenderTimelineUsers(results types.UsersTimeline, p *prefs.Prefs, path strin
 	}))
 }
 
-// mentionUsername returns "user" for a well-formed "@user", and "" otherwise.
-func mentionUsername(word string) string {
-	if len(word) < 2 || word[0] != '@' {
-		return ""
-	}
-	for _, c := range []byte(word[1:]) {
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
-			return ""
-		}
-	}
-	return word[1:]
-}
-
-// mentionedUser returns the last @mention in strings like
-// "65 followers including @user".
-func mentionedUser(s string) string {
-	words := strings.Split(s, " ")
-	for i := len(words) - 1; i >= 0; i-- {
-		if u := mentionUsername(words[i]); u != "" {
-			return u
-		}
-	}
-	return ""
-}
-
-type mentionWord struct{ Word, Username string }
-
-func renderListCard(r types.ListSearchResult, p *prefs.Prefs) template.HTML {
-	d := map[string]any{
-		"R":       r,
-		"P":       p,
-		"URL":     "/i/lists/" + r.List.ID,
-		"Members": "· " + p.Numbers().Int(r.List.Members) + " members",
-	}
-	if r.FollowersContext != "" {
-		mentioned := mentionedUser(r.FollowersContext)
-		var faces []map[string]string
-		for i, f := range r.Facepiles {
-			face := map[string]string{"Pic": f}
-			if i == 0 && mentioned != "" {
-				face["Href"] = "/" + mentioned
-			}
-			faces = append(faces, face)
-		}
-		var words []mentionWord
-		for _, w := range strings.Split(r.FollowersContext, " ") {
-			words = append(words, mentionWord{Word: w, Username: mentionUsername(w)})
-		}
-		d["Facepiles"] = faces
-		d["Words"] = words
-	} else {
-		d["OwnerPic"] = formatters.UserPic(r.Owner.UserPic, "_mini")
-	}
-	return exec("listCard", d)
-}
-
-// RenderTimelineLists renders list search results.
-func RenderTimelineLists(results types.Result[types.ListSearchResult], p *prefs.Prefs, path string) template.HTML {
-	return exec("timelineResults", timelineResults(results, path, func(r types.ListSearchResult) template.HTML {
-		return renderListCard(r, p)
-	}))
-}
-
 func RenderTimelineCommunities(results types.Result[types.Community], p *prefs.Prefs, path string) template.HTML {
 	return exec("timelineResults", timelineResults(results, path, func(c types.Community) template.HTML {
 		return exec("communitySearchCard", map[string]any{
@@ -275,8 +190,6 @@ func renderTimelineTweets(results types.Timeline, p *prefs.Prefs, path string, p
 			// Leave out empty-state messages when the underlying fetch failed.
 		} else if !results.Beginning {
 			d["Footer"] = exec("noMore", nil)
-		} else if cursor := getSearchMaxID(results); cursor != "" {
-			d["More"] = RenderMore(results.Query, cursor, "", extra)
 		} else if results.Bottom != "" {
 			d["More"] = RenderMore(results.Query, results.Bottom, "", extra)
 		} else {
@@ -306,9 +219,7 @@ func renderTimelineTweets(results types.Timeline, p *prefs.Prefs, path string, p
 	}
 	d["Items"] = items
 
-	if cursor := getSearchMaxID(results); cursor != "" {
-		d["More"] = RenderMore(results.Query, cursor, "", extra)
-	} else if results.Bottom != "" {
+	if results.Bottom != "" {
 		d["More"] = RenderMore(results.Query, results.Bottom, "", extra)
 	} else {
 		d["Footer"] = exec("noMore", nil)

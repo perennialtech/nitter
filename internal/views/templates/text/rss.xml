@@ -148,8 +148,8 @@
 
 {{define "searchRss" -}}
 {{template "rssHeader"}}  <channel>
-    <atom:link href="{{.Link}}" rel="self" type="application/rss+xml" />
-    <title>Search results for "{{.Title}}"</title>
+    <atom:link href="{{.SelfLink}}" rel="self" type="application/rss+xml" />
+    <title>{{.Title}}</title>
     <link>{{.Link}}</link>
     <description>{{.Description}}</description>
     <language>en-us</language>

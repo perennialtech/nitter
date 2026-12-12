@@ -381,19 +381,6 @@ func ParseGraphList(js gjson.Result) types.List {
 	return parseListObject(list, parseGraphUserNode(list))
 }
 
-func parseGraphSearchList(js gjson.Result) types.ListSearchResult {
-	owner := parseGraphUserNode(js)
-	result := types.ListSearchResult{
-		List:             parseListObject(js, owner),
-		Owner:            owner,
-		FollowersContext: str(get(js, "followers_context")),
-	}
-	for _, url := range arr(get(js, "facepile_urls")) {
-		result.Facepiles = append(result.Facepiles, str(url))
-	}
-	return result
-}
-
 func parsePoll(js gjson.Result) *types.Poll {
 	result := &types.Poll{}
 	vals := get(js, "binding_values")
@@ -1308,18 +1295,6 @@ func extractTweetsFromModuleItems(items gjson.Result) []*types.Tweet {
 	return result
 }
 
-func extractListsFromItems(items gjson.Result) []types.ListSearchResult {
-	var result []types.ListSearchResult
-	for _, item := range arr(items) {
-		if listJs := get(item, "item.itemContent.list"); notNull(listJs) {
-			if r := parseGraphSearchList(listJs); r.List.ID != "" {
-				result = append(result, r)
-			}
-		}
-	}
-	return result
-}
-
 func extractTweetsFromEntry(e gjson.Result) []*types.Tweet {
 	if tweetResult := getTweetResult(e, "content"); notNull(tweetResult) {
 		tweet := ParseGraphTweet(tweetResult)
@@ -1632,12 +1607,9 @@ func ParseGenericTweetTimeline(js gjson.Result) types.Timeline {
 	return parseNoteTimeline(get(js, "data.timeline.timeline.instructions"))
 }
 
-// parseGraphSearch is Nim's generic parseGraphSearch[T]: entry handles one
-// TimelineAddEntries entry and module one TimelineAddToModule's items.
-func parseGraphSearch[T any](js gjson.Result, after string,
-	entry func(e gjson.Result, entryID string) []T, module func(items gjson.Result) []T) types.Result[T] {
-	result := types.Result[T]{Beginning: after == ""}
-
+// ParseGraphSearchTweets reads community posts, module entries and cursors.
+func ParseGraphSearchTweets(js gjson.Result, after string) types.Timeline {
+	result := types.Timeline{Beginning: after == ""}
 	instructions := sel(
 		get(js, "data.search.timeline_response.timeline.instructions"),
 		get(js, "data.search_by_raw_query.search_timeline.timeline.instructions"),
@@ -1653,16 +1625,16 @@ func parseGraphSearch[T any](js gjson.Result, after string,
 		case "TimelineAddEntries":
 			for _, e := range arr(get(instruction, "entries")) {
 				entryID := entryID(e)
-				result.Content = append(result.Content, entry(e, entryID)...)
+				if strings.HasPrefix(entryID, "tweet") || strings.HasPrefix(entryID, "search-grid") {
+					result.Content = addSingles(result.Content, extractTweetsFromEntry(e))
+				}
 
 				if strings.HasPrefix(entryID, "cursor-bottom") {
 					result.Bottom = str(get(e, "content.value"))
 				}
 			}
 		case "TimelineAddToModule":
-			if module != nil {
-				result.Content = append(result.Content, module(get(instruction, "moduleItems"))...)
-			}
+			result.Content = addSingles(result.Content, extractTweetsFromModuleItems(get(instruction, "moduleItems")))
 		case "TimelineReplaceEntry":
 			if strings.HasPrefix(str(get(instruction, "entry_id_to_replace")), "cursor-bottom") {
 				result.Bottom = str(get(instruction, "entry.content.value"))
@@ -1670,44 +1642,6 @@ func parseGraphSearch[T any](js gjson.Result, after string,
 		}
 	}
 	return result
-}
-
-func singles(tweets []*types.Tweet) []types.Tweets { return addSingles(nil, tweets) }
-
-func ParseGraphSearchTweets(js gjson.Result, after string) types.Timeline {
-	return parseGraphSearch(js, after,
-		func(e gjson.Result, entryID string) []types.Tweets {
-			if strings.HasPrefix(entryID, "tweet") || strings.HasPrefix(entryID, "search-grid") {
-				return singles(extractTweetsFromEntry(e))
-			}
-			return nil
-		},
-		func(items gjson.Result) []types.Tweets {
-			return singles(extractTweetsFromModuleItems(items))
-		})
-}
-
-func ParseGraphSearchUsers(js gjson.Result, after string) types.Result[types.User] {
-	return parseGraphSearch(js, after,
-		func(e gjson.Result, entryID string) []types.User {
-			if strings.HasPrefix(entryID, "user") {
-				if userRes := get(e, "content.itemContent"); notNull(userRes) {
-					return []types.User{parseGraphUserNode(userRes)}
-				}
-			}
-			return nil
-		}, nil)
-}
-
-func ParseGraphSearchLists(js gjson.Result, after string) types.Result[types.ListSearchResult] {
-	return parseGraphSearch(js, after,
-		func(e gjson.Result, entryID string) []types.ListSearchResult {
-			if strings.HasPrefix(entryID, "list-search") {
-				return extractListsFromItems(get(e, "content.items"))
-			}
-			return nil
-		},
-		extractListsFromItems)
 }
 
 func ParseGraphCommunityTimeline(js gjson.Result, after string) types.Timeline {

@@ -105,7 +105,7 @@ func TestCommunitySearchRoutes(t *testing.T) {
 	if strings.Contains(w.Body.String(), "Load more") || strings.Contains(w.Body.String(), "<html>") {
 		t.Error("repeated discovery cursor did not end paginated results")
 	}
-	for _, mode := range []string{"communities", "communitiesLatest"} {
+	for _, mode := range []string{"communities", "communitiesLatest", "tweets", "top"} {
 		get("/search?f="+mode+q, http.StatusOK, "Space post", "Science club",
 			"f="+mode+"&amp;q=space&#43;%26&#43;science&amp;cursor=next%2B%2F%3D")
 		get("/search?f="+mode+q+"&cursor="+url.QueryEscape(cursor)+"&scroll=true", http.StatusNoContent)
@@ -114,7 +114,7 @@ func TestCommunitySearchRoutes(t *testing.T) {
 	if location := w.Header().Get("Location"); location != "/NASA" {
 		t.Errorf("mention redirected to %q, want /NASA", location)
 	}
-	get("/search", http.StatusOK, `value="users"`, `class="nav-search"`)
+	get("/search", http.StatusOK, `value="tweets"`, `class="nav-search"`)
 	cfg.GuestAuth = true
 	get("/search?f=communitySearch"+q, http.StatusNotFound)
 }

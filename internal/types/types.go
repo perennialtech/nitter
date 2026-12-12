@@ -192,12 +192,10 @@ const (
 	QueryPosts             QueryKind = "posts"
 	QueryReplies           QueryKind = "replies"
 	QueryMedia             QueryKind = "media"
-	QueryUsers             QueryKind = "users"
 	QueryTweets            QueryKind = "tweets"
 	QueryUserList          QueryKind = "userList"
 	QueryFollowers         QueryKind = "followers"
 	QueryFollowing         QueryKind = "following"
-	QueryLists             QueryKind = "lists"
 	QueryTop               QueryKind = "top"
 	QueryArticles          QueryKind = "articles"
 	QueryReposts           QueryKind = "reposts"
@@ -205,12 +203,6 @@ const (
 	QueryCommunities       QueryKind = "communities"
 	QueryCommunitiesLatest QueryKind = "communitiesLatest"
 )
-
-var QueryKinds = []QueryKind{
-	QueryPosts, QueryReplies, QueryMedia, QueryUsers, QueryTweets, QueryUserList,
-	QueryFollowers, QueryFollowing, QueryLists, QueryTop, QueryArticles, QueryReposts,
-	QueryCommunitySearch, QueryCommunities, QueryCommunitiesLatest,
-}
 
 type RankingMode string
 
@@ -224,16 +216,7 @@ type Query struct {
 	Kind     QueryKind
 	View     string
 	Text     string
-	Filters  []string
-	Includes []string
-	Excludes []string
 	FromUser []string
-	Since    string
-	Until    string
-	MinLikes string
-	Sep      string
-	// ProfileMedia distinguishes /user/media from /user/search?f=media.
-	ProfileMedia bool
 }
 
 type Gif struct {
@@ -488,13 +471,12 @@ type Tweet struct {
 type Tweets []*Tweet
 
 type Result[T any] struct {
-	CommunityOnly bool
-	Content       []T
-	Top           string
-	Bottom        string
-	Beginning     bool
-	Failed        bool
-	Query         Query
+	Content   []T
+	Top       string
+	Bottom    string
+	Beginning bool
+	Failed    bool
+	Query     Query
 }
 
 type Chain struct {
@@ -545,13 +527,6 @@ type List struct {
 	Description string
 	Members     int
 	Banner      string
-}
-
-type ListSearchResult struct {
-	List             List
-	Owner            User
-	FollowersContext string
-	Facepiles        []string
 }
 
 type CommunityRule struct {

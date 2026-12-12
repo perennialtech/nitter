@@ -334,7 +334,6 @@ func RenderStats(stats types.TweetStats, p *prefs.Prefs, t *types.Tweet) templat
 		"Likes":        formatStat(stats.Likes, ab, numbers),
 		"Views":        formatStat(stats.Views, ab, numbers),
 		"RetweetsURL":  base + "/retweets",
-		"QuotesURL":    base + "/quotes",
 		"Birdwatch":    t.HasBirdwatch,
 		"BirdwatchURL": "/i/birdwatch/t/" + strconv.FormatInt(t.ID, 10),
 		"ShowSource":   !p.HideTweetSource,

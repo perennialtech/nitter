@@ -191,7 +191,7 @@
 <div class="tweet-stats">
   <span class="tweet-stat">{{icon "comment" "label" .Replies}}</span>
   <a href="{{url .RetweetsURL}}" class="tweet-stat" title="Retweets">{{icon "retweet" "label" .Retweets}}</a>
-  <a href="{{url .QuotesURL}}" class="tweet-stat" title="Quote Tweets">{{icon "quote" "label" .Quotes}}</a>
+  <span class="tweet-stat" title="Quote posts">{{icon "quote" "label" .Quotes}}</span>
   <span class="tweet-stat">{{icon "heart" "label" .Likes}}</span>
   <span class="tweet-stat">{{icon "views" "label" .Views}}</span>
   {{- if .Birdwatch}}

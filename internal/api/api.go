@@ -19,9 +19,7 @@ import (
 	"github.com/perennialtech/nitter/internal/formatters"
 	"github.com/perennialtech/nitter/internal/parser"
 	"github.com/perennialtech/nitter/internal/prefs"
-	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
-	"github.com/perennialtech/nitter/internal/utils"
 )
 
 // genParams builds the parameters of a GraphQL request.
@@ -636,101 +634,6 @@ func GraphBirdwatchGlobalTimeline(ctx context.Context) (types.Timeline, error) {
 		return types.Timeline{}, err
 	}
 	return parser.ParseBirdwatchGlobalTimeline(js), nil
-}
-
-// GraphTweetSearch fetches a page of tweets matching q. A cursor of the form
-// "maxid:<id>" pages back from that tweet instead.
-func GraphTweetSearch(ctx context.Context, q types.Query, after string) (types.Timeline, error) {
-	// workaround for #1372
-	maxID := ""
-	if rest, ok := strings.CutPrefix(after, "maxid:"); ok {
-		maxID = utils.ValidateNumber(rest)
-	}
-
-	rawQuery := query.Param(q, maxID)
-	if rawQuery == "" || rawQuery == query.EmptyQuery {
-		return types.Timeline{Query: q, Beginning: true}, nil
-	}
-
-	var product string
-	switch {
-	case q.Kind == types.QueryTop:
-		product = "Top"
-	// profile media feeds (RSS, multi-user timelines) must stay chronological
-	case q.Kind == types.QueryMedia && !q.ProfileMedia && query.MediaLinkTerm(q) == "":
-		product = "Media"
-	default:
-		product = "Latest"
-	}
-
-	cursor := ""
-	if maxID == "" {
-		cursor = after
-	}
-
-	var result types.Timeline
-	fromFx := false
-	// https://docs.fxembed.com/api/twitter/operations/2search/ caps q at 512
-	if len(rawQuery) <= 512 {
-		tl, err := fxSearch(ctx, rawQuery, strings.ToLower(product), 20, cursor)
-		if !fxFailed(err) {
-			if err != nil {
-				return types.Timeline{}, err
-			}
-			result, fromFx = tl, true
-		}
-	}
-
-	if !fromFx {
-		if len(q.FromUser) > 0 || len(query.ParseFromUsers(q.Text, 1)) > 0 {
-			// Let the timeline cache apply from: queries to real profile posts.
-			return types.Timeline{}, types.ErrUnavailable
-		}
-		endpoint := graphCommunityLatest
-		if product == "Top" {
-			endpoint = graphCommunityTop
-		}
-		text := strings.Join(strings.Fields(strings.ReplaceAll(rawQuery, "include:nativeretweets", "")), " ")
-		js, err := communitySearch(ctx, endpoint, "rawQuery", text, cursor)
-		if err != nil {
-			return types.Timeline{}, err
-		}
-		result = parser.ParseGraphSearchTweets(js, after)
-		result.CommunityOnly = true
-	}
-	result.Query = q
-
-	// when no more items are available the API just returns the last page in
-	// full. this detects that and clears the page instead.
-	prefix := min(64, len(after), len(result.Bottom))
-	if prefix > 0 && maxID == "" && after[:prefix] == result.Bottom[:prefix] {
-		result.Content = nil
-	}
-	return result, nil
-}
-
-// GraphUserSearch fetches a page of users matching q.Text.
-func GraphUserSearch(ctx context.Context, q types.Query, after string) (types.Result[types.User], error) {
-	if n := len(q.Text); n >= 1 && n <= 512 {
-		res, err := fxUserSearch(ctx, q.Text, 20, after)
-		if !fxFailed(err) {
-			res.Query = q
-			return res, err
-		}
-	}
-	if q.Text == "" {
-		return types.Result[types.User]{Query: q, Beginning: true}, nil
-	}
-	res := types.Result[types.User]{Query: q, Beginning: after == ""}
-	handle := strings.TrimPrefix(strings.TrimSpace(q.Text), "@")
-	if after != "" || !handlePattern.MatchString(handle) {
-		return res, types.ErrUnavailable
-	}
-	u, err := GraphUser(ctx, handle)
-	if err == nil && u.ID != "" {
-		res.Content = []types.User{u}
-	}
-	return res, err
 }
 
 // PhotoRail fetches the recent photos shown on a profile.
