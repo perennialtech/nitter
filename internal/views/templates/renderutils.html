@@ -61,20 +61,6 @@
 </div>
 {{- end}}
 
-{{- define "genDate" -}}
-<span class="date-input">
-  <input name="{{.Pref}}" type="date" value="{{.State}}">
-  {{- icon "calendar" -}}
-</span>
-{{- end}}
-
-{{- define "genNumberInput" -}}
-<div class="pref-group pref-input {{.Class}}">
-  {{- with .Label}}<label for="{{$.Pref}}">{{.}}</label>{{end -}}
-  <input name="{{.Pref}}" type="number" placeholder="{{.Placeholder}}" value="{{.State}}"{{if .Autofocus}} autofocus=""{{end}} min="{{.Min}}" step="1">
-</div>
-{{- end}}
-
 {{- define "mediaSize" -}}
 {{- if .Valid}} width="{{.Width}}" height="{{.Height}}"{{end -}}
 {{- end}}

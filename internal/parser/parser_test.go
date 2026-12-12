@@ -200,13 +200,11 @@ func TestParseGraphSearchCursors(t *testing.T) {
 	if len(tl.Content) != 1 || tl.Content[0][0].ID != 1 || tl.Bottom != "B2" || !tl.Beginning {
 		t.Errorf("tweets = %+v", tl)
 	}
-	users := ParseGraphSearchUsers(js, "x")
-	if len(users.Content) != 1 || users.Content[0].Username != "u" || users.Beginning {
-		t.Errorf("users = %+v", users)
+	next := ParseGraphSearchTweets(js, "x")
+	if next.Beginning || next.Bottom != "B2" || len(next.Content) != 1 {
+		t.Fatalf("unexpected next page %+v", next)
 	}
-	if lists := ParseGraphSearchLists(js, ""); len(lists.Content) != 0 || lists.Bottom != "B2" {
-		t.Errorf("lists = %+v", lists)
-	}
+
 }
 
 func TestParseGraphTimelinePinned(t *testing.T) {

@@ -115,7 +115,7 @@ func TestUserMediaTimelineSensitiveFallback(t *testing.T) {
 		}}, nil
 	}
 
-	q := types.Query{Kind: types.QueryMedia, FromUser: []string{"alice"}, ProfileMedia: true}
+	q := types.Query{Kind: types.QueryMedia, FromUser: []string{"alice"}}
 	profile, err := UserMediaTimeline(t.Context(), "42", "alice", q, "")
 	if err != nil {
 		t.Fatal(err)
@@ -125,13 +125,13 @@ func TestUserMediaTimelineSensitiveFallback(t *testing.T) {
 	}
 }
 
-func TestTweetSearchCachesNonEmptyPages(t *testing.T) {
+func TestCommunityPostSearchCachesNonEmptyPages(t *testing.T) {
 	useCache(t, 1<<20)
-	origSearch := lookupTweetSearch
-	t.Cleanup(func() { lookupTweetSearch = origSearch })
+	origSearch := lookupCommunityPostSearch
+	t.Cleanup(func() { lookupCommunityPostSearch = origSearch })
 
 	calls := 0
-	lookupTweetSearch = func(_ context.Context, q types.Query, _ string) (types.Timeline, error) {
+	lookupCommunityPostSearch = func(_ context.Context, q types.Query, _ string) (types.Timeline, error) {
 		calls++
 		if q.Text == "empty" {
 			return types.Timeline{Beginning: true, Query: q}, nil
@@ -144,21 +144,21 @@ func TestTweetSearchCachesNonEmptyPages(t *testing.T) {
 	}
 
 	q := types.Query{Kind: types.QueryTweets, Text: "nitter"}
-	tl1, err := TweetSearch(context.Background(), q, "")
+	tl1, err := CommunityPostSearch(context.Background(), q, "")
 	if err != nil || len(tl1.Content) != 1 {
-		t.Fatalf("first TweetSearch = %+v, %v", tl1, err)
+		t.Fatalf("first CommunityPostSearch = %+v, %v", tl1, err)
 	}
-	tl2, err := TweetSearch(context.Background(), q, "")
+	tl2, err := CommunityPostSearch(context.Background(), q, "")
 	if err != nil || len(tl2.Content) != 1 {
-		t.Fatalf("second TweetSearch = %+v, %v", tl2, err)
+		t.Fatalf("second CommunityPostSearch = %+v, %v", tl2, err)
 	}
 	if calls != 1 {
-		t.Fatalf("lookupTweetSearch called %d times, want 1 (cached)", calls)
+		t.Fatalf("lookupCommunityPostSearch called %d times, want 1 (cached)", calls)
 	}
 
 	emptyQ := types.Query{Kind: types.QueryTweets, Text: "empty"}
-	_, _ = TweetSearch(context.Background(), emptyQ, "")
-	_, _ = TweetSearch(context.Background(), emptyQ, "")
+	_, _ = CommunityPostSearch(context.Background(), emptyQ, "")
+	_, _ = CommunityPostSearch(context.Background(), emptyQ, "")
 	if calls != 3 {
 		t.Fatalf("empty search should not be cached: calls = %d, want 3", calls)
 	}

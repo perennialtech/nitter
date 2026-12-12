@@ -64,8 +64,8 @@ class Timeline(object):
 
 
 class Search(object):
-    tab_item = '.search-tabs .tab-item, .search-subtabs .tab-item'
-    tab_active = '.search-tabs .tab-item.active a, .search-subtabs .tab-item.active a'
+    tab_item = '.search-tabs .tab-item'
+    tab_active = '.search-tabs .tab-item.active a'
 
 
 class Conversation(object):
@@ -108,7 +108,7 @@ class BaseTestCase(BaseCase):
 
     def search_username(self, username):
         self.open_nitter()
-        self.update_text('.search-bar input[type=text]', username)
+        self.update_text('.search-bar input[type=search]', username)
         self.submit('.search-bar form')
 
 

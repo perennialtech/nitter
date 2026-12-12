@@ -3,37 +3,21 @@
 package query
 
 import (
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/perennialtech/nitter/internal/types"
-	"github.com/perennialtech/nitter/internal/utils"
 )
 
-func addUnique(list *[]string, value string) {
-	if value != "" && !slices.Contains(*list, value) {
-		*list = append(*list, value)
-	}
-}
-
-func isUsernameChar(b byte) bool {
+func isWordChar(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
-func isWordChar(b byte) bool {
-	return isUsernameChar(b)
-}
-
-func isISODate(s string) bool {
-	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+func IsHandle(name string) bool {
+	if len(name) == 0 || len(name) > 15 {
 		return false
 	}
-	for i := range s {
-		if i == 4 || i == 7 {
-			continue
-		}
-		if s[i] < '0' || s[i] > '9' {
+	for i := 0; i < len(name); i++ {
+		if !isWordChar(name[i]) {
 			return false
 		}
 	}
@@ -95,93 +79,15 @@ func containsTerm(haystack, term string) bool {
 	return false
 }
 
-// HasSearchInput reports whether q carries any user-supplied search terms or filters.
-func HasSearchInput(q types.Query) bool {
-	return q.Text != "" || len(q.Filters) > 0 || len(q.Excludes) > 0 ||
-		len(q.Includes) > 0 || q.Since != "" || q.Until != "" || q.MinLikes != ""
-}
-
-// ParseFromUsers extracts valid from:username operators from text, up to limit.
-func ParseFromUsers(text string, limit int) []string {
-	var users []string
-	seen := map[string]struct{}{}
-	for _, token := range searchTokens(text) {
-		low := strings.ToLower(token)
-		if !strings.HasPrefix(low, "from:") {
-			continue
-		}
-		name := strings.TrimPrefix(token[5:], "@")
-		if len(name) == 0 || len(name) > 15 {
-			continue
-		}
-		valid := true
-		for i := range name {
-			if !isUsernameChar(name[i]) {
-				valid = false
-				break
-			}
-		}
-		if !valid {
-			continue
-		}
-		key := strings.ToLower(name)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		users = append(users, name)
-		if limit > 0 && len(users) >= limit {
-			break
+// Keywords leaves quoted phrases intact when removing the author restriction.
+func Keywords(text string) string {
+	var terms []string
+	for _, word := range searchTokens(text) {
+		if !strings.HasPrefix(strings.ToLower(word), "from:") {
+			terms = append(terms, word)
 		}
 	}
-	return users
-}
-
-// ApplySearchOperators extracts supported inline operators from text into q
-// and returns the remaining keyword query text.
-func ApplySearchOperators(q *types.Query, text string) string {
-	var words []string
-	for _, token := range searchTokens(text) {
-		low := strings.ToLower(token)
-		switch {
-		case strings.HasPrefix(low, "from:"):
-			continue
-		case strings.HasPrefix(low, "-filter:"):
-			val := low[8:]
-			if slices.Contains(ValidFilters, val) {
-				addUnique(&q.Excludes, val)
-			}
-		case strings.HasPrefix(low, "filter:"):
-			val := low[7:]
-			if slices.Contains(ValidFilters, val) {
-				addUnique(&q.Filters, val)
-			}
-		case strings.HasPrefix(low, "-include:"):
-			val := low[9:]
-			addUnique(&q.Excludes, val)
-		case strings.HasPrefix(low, "include:"):
-			val := low[8:]
-			addUnique(&q.Includes, val)
-		case strings.HasPrefix(low, "since:"):
-			val := low[6:]
-			if isISODate(val) {
-				q.Since = val
-			}
-		case strings.HasPrefix(low, "until:"):
-			val := low[6:]
-			if isISODate(val) {
-				q.Until = val
-			}
-		case strings.HasPrefix(low, "min_faves:"):
-			val := utils.ValidateNumber(low[10:])
-			if val != "" {
-				q.MinLikes = val
-			}
-		default:
-			words = append(words, token)
-		}
-	}
-	return strings.Join(words, " ")
+	return strings.Join(terms, " ")
 }
 
 func effectiveMediaTweet(t *types.Tweet) *types.Tweet {
@@ -189,19 +95,6 @@ func effectiveMediaTweet(t *types.Tweet) *types.Tweet {
 		return t.Retweet
 	}
 	return t
-}
-
-func hasPhoto(t *types.Tweet) bool {
-	src := effectiveMediaTweet(t)
-	return src.HasPhotos() || (src.Card != nil && src.Card.Image != "")
-}
-
-func hasVideo(t *types.Tweet) bool {
-	return effectiveMediaTweet(t).HasVideos()
-}
-
-func hasGif(t *types.Tweet) bool {
-	return effectiveMediaTweet(t).HasGifs()
 }
 
 func hasMedia(t *types.Tweet) bool {
@@ -257,50 +150,6 @@ func tweetSearchText(t *types.Tweet, depth int) string {
 	return b.String()
 }
 
-func matchesFilter(t *types.Tweet, filter string) bool {
-	switch filter {
-	case "media", "twimg":
-		return hasMedia(t)
-	case "images":
-		return hasPhoto(t)
-	case "videos", "consumer_video":
-		return hasVideo(t) || hasGif(t)
-	case "native_video":
-		return hasVideo(t)
-	case "spaces":
-		src := effectiveMediaTweet(t)
-		text := strings.ToLower(tweetSearchText(t, 0))
-		return (src.Card != nil && src.Card.Kind == types.CardAudiospace) ||
-			strings.Contains(text, "twitter.com/i/spaces/") ||
-			strings.Contains(text, "/i/spaces/")
-	case "links":
-		text := strings.ToLower(tweetSearchText(t, 0))
-		return t.Card != nil || strings.Contains(text, "http://") || strings.Contains(text, "https://")
-	case "news":
-		return t.Card != nil && t.Card.URL != ""
-	case "quote":
-		return t.Quote != nil
-	case "mentions":
-		return t.Retweet == nil && (strings.Contains(t.Text, "@") || len(t.MediaTags) > 0)
-	case "replies":
-		return t.ReplyID > 0
-	case "retweets", "nativeretweets":
-		return t.Retweet != nil
-	default:
-		return false
-	}
-}
-
-func matchesToken(haystack, token string) bool {
-	if token == "" {
-		return true
-	}
-	if urlPart, ok := strings.CutPrefix(token, "url:"); ok {
-		return urlPart == "" || strings.Contains(haystack, urlPart)
-	}
-	return containsTerm(haystack, token)
-}
-
 func matchesSearchText(t *types.Tweet, text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return true
@@ -328,7 +177,7 @@ func matchesSearchText(t *types.Tweet, text string) bool {
 		hasPositive = true
 		allMatch := true
 		for _, term := range group {
-			if !matchesToken(haystack, term) {
+			if !containsTerm(haystack, term) {
 				allMatch = false
 				break
 			}
@@ -343,74 +192,14 @@ func matchesSearchText(t *types.Tweet, text string) bool {
 	}
 
 	for _, term := range excluded {
-		if term != "" && matchesToken(haystack, term) {
+		if term != "" && containsTerm(haystack, term) {
 			return false
 		}
 	}
 	return true
 }
 
-// MatchesQuery reports whether tweet satisfies q's local search filters, date range,
-// minimum likes, and keyword/operator text.
+// MatchesQuery filters the profile posts already fetched from FxTwitter.
 func MatchesQuery(tweet *types.Tweet, q types.Query) bool {
-	if tweet == nil {
-		return false
-	}
-	if len(q.Since) == 10 && !tweet.Time.IsZero() && tweet.Time.UTC().Format("2006-01-02") < q.Since {
-		return false
-	}
-	if len(q.Until) == 10 && !tweet.Time.IsZero() && tweet.Time.UTC().Format("2006-01-02") > q.Until {
-		return false
-	}
-	if q.MinLikes != "" {
-		if minLikes, err := strconv.Atoi(q.MinLikes); err == nil && tweet.Stats.Likes < minLikes {
-			return false
-		}
-	}
-
-	if term := MediaLinkTerm(q); term != "" {
-		haystack := strings.ToLower(tweetSearchText(tweet, 0))
-		if !matchesToken(haystack, strings.ToLower(term)) {
-			return false
-		}
-	}
-
-	if !matchesSearchText(tweet, q.Text) {
-		return false
-	}
-
-	if len(q.Filters) > 0 {
-		if q.Sep == "OR" {
-			ok := false
-			for _, f := range q.Filters {
-				if matchesFilter(tweet, f) {
-					ok = true
-					break
-				}
-			}
-			if !ok {
-				return false
-			}
-		} else {
-			for _, f := range q.Filters {
-				if !matchesFilter(tweet, f) {
-					return false
-				}
-			}
-		}
-	}
-
-	for _, f := range q.Excludes {
-		if matchesFilter(tweet, f) {
-			return false
-		}
-	}
-
-	for _, f := range q.Includes {
-		if !matchesFilter(tweet, f) {
-			return false
-		}
-	}
-
-	return true
+	return tweet != nil && (q.Kind != types.QueryMedia || hasMedia(tweet)) && matchesSearchText(tweet, q.Text)
 }

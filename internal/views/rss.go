@@ -10,6 +10,7 @@ import (
 	"github.com/perennialtech/nitter/internal/config"
 	"github.com/perennialtech/nitter/internal/formatters"
 	"github.com/perennialtech/nitter/internal/prefs"
+	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
 	"github.com/perennialtech/nitter/internal/utils"
 )
@@ -300,13 +301,18 @@ func RenderCommunityNotesRss(tweets []types.Tweets, cfg *config.Config, p *prefs
 	})
 }
 
-// RenderSearchRss renders a search's RSS feed. param is unused, as in Nim.
-func RenderSearchRss(tweets []types.Tweets, name, param string, cfg *config.Config, p *prefs.Prefs) string {
-	escName := xmlEscape(name)
+// RenderSearchRss labels community results and preserves the query in feed links.
+func RenderSearchRss(tweets []types.Tweets, q types.Query, cfg *config.Config, p *prefs.Prefs) string {
+	scope := "Community posts"
+	if len(q.FromUser) > 0 {
+		scope = "Profile posts"
+	}
+	params := xmlEscape(query.URL(q))
 	return execText("searchRss", rssChannel{
-		Link:        cfg.URLPrefix() + "/search",
-		Title:       escName,
-		Description: rssDescription("Search \""+name+"\"", cfg),
+		Link:        cfg.URLPrefix() + "/search?" + params,
+		SelfLink:    cfg.URLPrefix() + "/search/rss?" + params,
+		Title:       xmlEscape(scope + " matching \"" + q.Text + "\""),
+		Description: rssDescription(scope+" matching \""+q.Text+"\"", cfg),
 		Items:       rssItems(tweets, cfg, p, "", false),
 	})
 }

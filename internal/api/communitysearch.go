@@ -42,9 +42,9 @@ func GraphCommunityPostSearch(ctx context.Context, q types.Query, after string) 
 	if strings.TrimSpace(q.Text) == "" {
 		return types.Timeline{Query: q, Beginning: true}, nil
 	}
-	endpoint := graphCommunityTop
-	if q.Kind == types.QueryCommunitiesLatest {
-		endpoint = graphCommunityLatest
+	endpoint := graphCommunityLatest
+	if q.Kind == types.QueryCommunities || q.Kind == types.QueryTop {
+		endpoint = graphCommunityTop
 	}
 	js, err := communitySearch(ctx, endpoint, "rawQuery", q.Text, after)
 	if err != nil {

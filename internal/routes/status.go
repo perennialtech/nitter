@@ -157,9 +157,10 @@ func (s *Server) statusRoutes() {
 		return c.redirect("/" + c.param("name") + "/status/" + id + "?tr=1#m")
 	})
 
-	s.get("/@name/status/@id/@tab/?", func(c *ctx) error {
-		name, id, tab := c.param("name"), c.param("id"), c.param("tab")
-		if strings.Contains(name, ".") || tab != "retweets" && tab != "quotes" {
+	s.get("/@name/status/@id/quotes/?", func(c *ctx) error { return c.fail(http.StatusNotFound, "Quote search is unavailable.") })
+	s.get("/@name/status/@id/retweets/?", func(c *ctx) error {
+		name, id := c.param("name"), c.param("id")
+		if strings.Contains(name, ".") {
 			return errPass
 		}
 		if !isTweetID(id) {
@@ -167,28 +168,14 @@ func (s *Server) statusRoutes() {
 		}
 		ctx, p := c.r.Context(), c.prefs()
 		scroll := c.query.Get("scroll") != ""
-		if tab == "retweets" {
-			opts := views.PageOpts{TitleText: "Retweets", Desc: "Retweets of this post", OgTitle: "Retweets"}
-			if flags.GuestAuth {
-				if scroll {
-					return c.status(http.StatusNoContent)
-				}
-				return c.page(views.RenderRetweetersUnavailable(name, id), opts)
-			}
-			results, err := api.GraphRetweeters(ctx, id, c.cursor())
-			if err != nil {
-				return err
-			}
+		opts := views.PageOpts{TitleText: "Retweets", Desc: "Retweets of this post", OgTitle: "Retweets"}
+		if flags.GuestAuth {
 			if scroll {
-				if len(results.Content) == 0 {
-					return c.status(http.StatusNoContent)
-				}
-				return c.html(http.StatusOK, string(views.RenderTimelineUsers(results, p, "")))
+				return c.status(http.StatusNoContent)
 			}
-			return c.page(views.RenderRetweeters(results, p, name, id), opts)
+			return c.page(views.RenderRetweetersUnavailable(), opts)
 		}
-		q := types.Query{Kind: types.QueryPosts, Text: "-filter:retweets quoted_tweet_id:" + id}
-		results, err := api.GraphTweetSearch(ctx, q, c.cursor())
+		results, err := api.GraphRetweeters(ctx, id, c.cursor())
 		if err != nil {
 			return err
 		}
@@ -196,11 +183,9 @@ func (s *Server) statusRoutes() {
 			if len(results.Content) == 0 {
 				return c.status(http.StatusNoContent)
 			}
-			return c.html(http.StatusOK, string(views.RenderTimelineTweets(results, p, c.fullPath(), nil)))
+			return c.html(http.StatusOK, string(views.RenderTimelineUsers(results, p, "")))
 		}
-		return c.page(views.RenderQuotes(results, p, c.fullPath(), name, id), views.PageOpts{
-			TitleText: "Quoted Tweets", Desc: "Tweets quoting this post", OgTitle: "Quoted Tweets",
-		})
+		return c.page(views.RenderRetweeters(results, p), opts)
 	})
 
 	s.get("/i/birdwatch/t/@id", func(c *ctx) error {

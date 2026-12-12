@@ -42,6 +42,8 @@ func TestProfileAndRetiredSearchRoutes(t *testing.T) {
 		location string
 	}{
 		{"q=%40NASA", http.StatusSeeOther, "/NASA"},
+		{"f=users&q=NASA", http.StatusSeeOther, "/NASA"},
+		{"f=user&q=space%20exploration", http.StatusNotFound, ""},
 		{"q=NASA,github", http.StatusSeeOther, "/NASA,github"},
 		{"f=users&q=NASA,github", http.StatusSeeOther, "/NASA,github"},
 		{"f=lists&q=test", http.StatusNotFound, ""},
@@ -51,6 +53,36 @@ func TestProfileAndRetiredSearchRoutes(t *testing.T) {
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/search?"+tc.query, nil))
 		if w.Code != tc.status || w.Header().Get("Location") != tc.location {
 			t.Errorf("%s: got %d, %q", tc.query, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
+
+func TestRetiredSearchRoutesDoNotFetchResults(t *testing.T) {
+	s := &Server{cfg: &config.Config{StaticDir: t.TempDir(), EnableRSSSearch: true}}
+	s.searchRoutes()
+	s.statusRoutes()
+	s.rssRoutes()
+	s.timelineRoutes()
+	for _, tc := range []struct {
+		path string
+		code int
+	}{
+		{"/search?f=media&q=go", 404},
+		{"/search?f=users&q=First+Last", 404},
+		{"/search?f=tweets&q=go&f-images=on", 400},
+		{"/search?q=go&min_faves=5", 400},
+		{"/search?q=go&since=2020-01-01", 400},
+		{"/search?q=from%3Aalice+filter%3Areplies", 400},
+		{"/search/rss?f=media&q=go", 400},
+		{"/search/rss?f=lists&q=go", 400},
+		{"/alice/search?q=filter%3Aretweets", 400},
+		{"/alice/search/rss?f=media&q=go", 400},
+		{"/alice/status/20/quotes", 404},
+	} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != tc.code {
+			t.Errorf("%s: %d, want %d", tc.path, w.Code, tc.code)
 		}
 	}
 }

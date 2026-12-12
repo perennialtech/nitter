@@ -59,18 +59,6 @@
     }
 }
 
-@mixin search-resize($width, $rows) {
-    @media(max-width: $width) {
-        .search-toggles {
-            grid-template-columns: repeat($rows, auto);
-        }
-
-        #search-panel-toggle:checked ~ .search-panel {
-            max-height: 380px !important;
-        }
-    }
-}
-
 @mixin create-toggle($elem, $height) {
     ##{$elem}-toggle {
         display: none;

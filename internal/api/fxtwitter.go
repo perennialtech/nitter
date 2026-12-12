@@ -449,28 +449,6 @@ func fxUserTimeline(ctx context.Context, userID, tab string, count int, after st
 	return tl, nil
 }
 
-// fxSearch searches posts. feed is "latest", "top" or "media".
-func fxSearch(ctx context.Context, query, feed string, count int, after string) (types.Timeline, error) {
-	js, err := fxGet(ctx, "search", "search",
-		append([]param{{"q", query}, {"feed", feed}}, pageParams(count, after)...), false)
-	if err != nil {
-		return types.Timeline{}, err
-	}
-	if !js.Get("results").IsArray() {
-		return types.Timeline{}, &fxError{"FxTwitter: missing results"}
-	}
-	return parseFxTimeline(js, after), nil
-}
-
-func fxUserSearch(ctx context.Context, query string, count int, after string) (types.Result[types.User], error) {
-	js, err := fxGet(ctx, "search/users", "search/users",
-		append([]param{{"q", query}}, pageParams(count, after)...), false)
-	if err != nil {
-		return types.Result[types.User]{}, err
-	}
-	return parseFxUsers(js, after, types.QueryUsers), nil
-}
-
 // fxConnections lists followers or following; kind is QueryFollowers or
 // QueryFollowing.
 func fxConnections(ctx context.Context, userID string, kind types.QueryKind, count int,
@@ -491,5 +469,5 @@ func fxReposters(ctx context.Context, id string, count int, after string) (types
 	if err != nil {
 		return types.UsersTimeline{}, err
 	}
-	return parseFxUsers(js, after, types.QueryUsers), nil
+	return parseFxUsers(js, after, types.QueryUserList), nil
 }
