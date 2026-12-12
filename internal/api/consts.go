@@ -4,12 +4,6 @@ package api
 
 import "strings"
 
-// compact strips the spaces and newlines the templates below are written
-// with, as upstream does.
-func compact(s string) string {
-	return strings.NewReplacer(" ", "", "\n", "").Replace(s)
-}
-
 const (
 	consumerKey                    = "3nVuSoBZnx6U4vzUxf5w"
 	consumerSecret                 = "Bcs59EFbbsdF6Sl9Ng71smgStWEGwXXKSjYvPVt7qys"
@@ -44,8 +38,7 @@ const (
 	userTweetsFieldToggles         = `{"withArticleRichContentState":true,"withArticlePlainText":false}`
 )
 
-var (
-	gqlFeatures = compact(`{
+var gqlFeatures = strings.NewReplacer(" ", "", "\n", "").Replace(`{
   "rweb_video_screen_enabled": false,
   "rweb_cashtags_enabled": true,
   "profile_label_improvements_pcf_label_in_post_enabled": true,
@@ -89,73 +82,3 @@ var (
   "responsive_web_grok_community_note_translation_is_enabled": true,
   "responsive_web_enhance_cards_enabled": false
 }`)
-
-	tweetEditHistoryVars = compact(`{
-  "tweetId": "$1",
-  "withQuickPromoteEligibilityTweetFields": true
-}`)
-
-	restIdVars = compact(`{
-  "rest_id": "$1", $2
-  "count": $3
-}`)
-
-	userArticlesVars = compact(`{
-  "userId": "$1", $2
-  "count": 20,
-  "includePromotedContent": false,
-  "withVoice": true
-}`)
-
-	userRepostsVars = compact(`{
-  "userId": "$1", $2
-  "count": 20,
-  "includePromotedContent": false,
-  "withVoice": true
-}`)
-
-	reactorsVars = compact(`{
-  "tweetId": "$1", $2
-  "count": 20,
-  "enableRanking": true,
-  "includePromotedContent": true
-}`)
-
-	birdwatchNotesVars = compact(`{
-  "tweet_id": "$1"
-}`)
-
-	birdwatchOneNoteVars = compact(`{
-  "note_id": "$1"
-}`)
-
-	birdwatchGlobalTimelineVars = compact(`{
-  "count": 200
-}`)
-
-	communityTweetsVars = compact(`{
-  "communityId": "$1", $2
-  "count": 20,
-  "displayLocation": "Community",
-  "rankingMode": "$3",
-  "withCommunity": true
-}`)
-
-	communityMediaVars = compact(`{
-  "communityId": "$1", $2
-  "count": 20,
-  "withCommunity": true
-}`)
-
-	communityMembersVars = compact(`{
-  "communityId": "$1",
-  "cursor": $2
-}`)
-
-	communityHashtagsVars = compact(`{
-  "communityId": "$1", $2
-  "count": 20,
-  "hashtags": ["$3"],
-  "withCommunity": true
-}`)
-)

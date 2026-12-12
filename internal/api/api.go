@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,45 +25,21 @@ import (
 	"github.com/perennialtech/nitter/internal/utils"
 )
 
-// genParams builds the parameters of a GraphQL request.
-func genParams(variables, fieldToggles, features string) []param {
-	ps := []param{{"variables", variables}, {"features", features}}
-	if fieldToggles != "" {
-		ps = append(ps, param{"fieldToggles", fieldToggles})
+var featureQuery = "&features=" + url.QueryEscape(gqlFeatures)
+
+func gqlReq(endpoint string, vars obj) apiReq {
+	q := "variables=" + url.QueryEscape(vars.String())
+	switch endpoint {
+	case graphCommunityMembers, graphCommunityModerators:
+		// Member queries take no features.
+	case graphStoryTopic:
+		q += "&features=" + url.QueryEscape("{}")
+	case graphUserArticles, graphUserReposts:
+		q += featureQuery + "&fieldToggles=" + url.QueryEscape(userTweetsFieldToggles)
+	default:
+		q += featureQuery
 	}
-	return ps
-}
-
-func gqlURL(endpoint, variables, fieldToggles string) apiURL {
-	return apiURL{endpoint: endpoint, params: genParams(variables, fieldToggles, gqlFeatures)}
-}
-
-func gqlReq(endpoint, variables, fieldToggles string) apiReq {
-	u := gqlURL(endpoint, variables, fieldToggles)
-	return apiReq{cookie: u, oauth: u}
-}
-
-// cursorParam JSON-escapes the user-supplied cursor so it cannot break out
-// of the GraphQL variables object (same input-validation class as the #1411
-// media SSRF).
-func cursorParam(after string) string {
-	if after == "" {
-		return ""
-	}
-	return `"cursor":` + quote(after) + ","
-}
-
-func userArticlesURL(id, cursor string) apiReq {
-	return gqlReq(graphUserArticles, format(userArticlesVars, id, cursor), userTweetsFieldToggles)
-}
-
-func userRepostsURL(id, cursor string) apiReq {
-	return gqlReq(graphUserReposts, format(userRepostsVars, id, cursor), userTweetsFieldToggles)
-}
-
-func restReq(endpoint string) apiReq {
-	u := apiURL{endpoint: endpoint}
-	return apiReq{cookie: u, oauth: u}
+	return request(endpoint, q)
 }
 
 var handlePattern = regexp.MustCompile("^[a-zA-Z0-9_]{1,15}$")
@@ -187,8 +164,8 @@ func BroadcastInfo(ctx context.Context, id string) (types.Broadcast, error) {
 	if id == "" {
 		return types.Broadcast{}, nil
 	}
-	req := gqlReq(graphBroadcast, obj{{"id", id}}.String(), "")
-	req.preferActive = true
+	req := gqlReq(graphBroadcast, obj{{"id", id}})
+	req.PreferActive = true
 	js, err := fetch(ctx, req)
 	if err != nil {
 		return types.Broadcast{}, err
@@ -200,8 +177,9 @@ func fetchBroadcastPlaylist(ctx context.Context, mediaKey string) (string, error
 	if mediaKey == "" {
 		return "", nil
 	}
-	u := apiURL{endpoint: restBroadcastsShow, params: []param{{"ids", mediaKey}}}
-	js, err := fetch(ctx, apiReq{cookie: u, oauth: u, preferActive: true})
+	req := request(restBroadcastsShow, "ids="+url.QueryEscape(mediaKey))
+	req.PreferActive = true
+	js, err := fetch(ctx, req)
 	if err != nil {
 		return "", err
 	}
@@ -218,8 +196,9 @@ func BroadcastStream(ctx context.Context, mediaKey string) (string, error) {
 	if mediaKey == "" {
 		return "", nil
 	}
-	u := apiURL{endpoint: restLiveStream + mediaKey, params: []param{{"client", "web"}}}
-	js, err := fetch(ctx, apiReq{cookie: u, oauth: u, preferActive: true})
+	req := request(restLiveStream+mediaKey, "client=web")
+	req.PreferActive = true
+	js, err := fetch(ctx, req)
 	if err == nil {
 		for _, path := range []string{
 			"source.noRedirectPlaybackUrl",
@@ -253,8 +232,8 @@ func AudioSpace(ctx context.Context, id string) (types.AudioSpace, error) {
 		{"isMetatagsQuery", false},
 		{"withReplays", true},
 		{"withListeners", true},
-	}.String()
-	js, err := fetch(ctx, gqlReq(graphAudioSpace, variables, ""))
+	}
+	js, err := fetch(ctx, gqlReq(graphAudioSpace, variables))
 	if err != nil {
 		return types.AudioSpace{}, err
 	}
@@ -268,14 +247,14 @@ func GraphUserTweets(ctx context.Context, id string, kind types.TimelineKind, af
 	if id == "" {
 		return types.Profile{}, nil
 	}
-	var req apiReq
+	var endpoint string
 	switch kind {
 	case types.TimelineArticles:
 		tl, err := fxUserTimeline(ctx, id, "articles", 20, after)
 		if !fxFailed(err) {
 			return types.Profile{Tweets: tl}, err
 		}
-		req = userArticlesURL(id, cursorParam(after))
+		endpoint = graphUserArticles
 	case types.TimelineMedia:
 		tl, err := fxUserTimeline(ctx, id, "media", 100, after)
 		return types.Profile{Tweets: tl}, err
@@ -303,8 +282,12 @@ func GraphUserTweets(ctx context.Context, id string, kind types.TimelineKind, af
 		} else if kind != types.TimelineReposts || ctx.Err() != nil || after != "" {
 			return types.Profile{}, err
 		}
-		req = userRepostsURL(id, cursorParam(after))
+		endpoint = graphUserReposts
 	}
+	req := gqlReq(endpoint, obj{
+		{"userId", id}, {"cursor", after}, {"count", 20},
+		{"includePromotedContent", false}, {"withVoice", true},
+	})
 	var profile types.Profile
 	_, err := fetchValidated(ctx, req, func(js gjson.Result) error {
 		var err error
@@ -334,7 +317,7 @@ func parseProfileTimeline(js gjson.Result, after string) (types.Profile, error) 
 		switch {
 		case code == types.ErrProtectedUser:
 			protected = true
-		case code == types.ErrNull || !containsAny(errorsToSkip, code):
+		case code == types.ErrNull || !slices.Contains(errorsToSkip, code):
 			return types.Profile{}, types.ErrRateLimited
 		}
 	}
@@ -355,7 +338,7 @@ func GraphCommunity(ctx context.Context, id string) (types.Community, error) {
 	if id == "" {
 		return types.Community{}, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphCommunity, obj{{"communityId", id}}.String(), ""))
+	js, err := fetch(ctx, gqlReq(graphCommunity, obj{{"communityId", id}}))
 	if err != nil {
 		return types.Community{}, err
 	}
@@ -376,8 +359,11 @@ func GraphCommunityTweets(ctx context.Context, id, rankingMode, after string) (t
 	if id == "" {
 		return types.Timeline{}, nil
 	}
-	vars := format(communityTweetsVars, id, cursorParam(after), rankingMode)
-	return communityTimeline(ctx, gqlReq(graphCommunityTweets, vars, ""), after)
+	vars := obj{
+		{"communityId", id}, {"cursor", after}, {"count", 20},
+		{"displayLocation", "Community"}, {"rankingMode", rankingMode}, {"withCommunity", true},
+	}
+	return communityTimeline(ctx, gqlReq(graphCommunityTweets, vars), after)
 }
 
 // GraphCommunityMedia fetches a page of a community's media posts.
@@ -385,22 +371,18 @@ func GraphCommunityMedia(ctx context.Context, id, after string) (types.Timeline,
 	if id == "" {
 		return types.Timeline{}, nil
 	}
-	vars := format(communityMediaVars, id, cursorParam(after))
-	return communityTimeline(ctx, gqlReq(graphCommunityMedia, vars, ""), after)
-}
-
-// communitySliceReq is a community member request, which takes no features.
-func communitySliceReq(endpoint, variables string) apiReq {
-	u := apiURL{endpoint: endpoint, params: []param{{"variables", variables}}}
-	return apiReq{cookie: u, oauth: u}
+	vars := obj{{"communityId", id}, {"cursor", after}, {"count", 20}, {"withCommunity", true}}
+	return communityTimeline(ctx, gqlReq(graphCommunityMedia, vars), after)
 }
 
 func communityMembers(ctx context.Context, endpoint, id, after string) (types.Result[types.User], error) {
-	cursor := "null"
+	var cursor any
 	if after != "" {
-		cursor = quote(after)
+		cursor = after
 	}
-	js, err := fetch(ctx, communitySliceReq(endpoint, format(communityMembersVars, id, cursor)))
+	// Member queries require an explicit null first cursor.
+	vars := obj{{"communityId", id}, {"cursor", cursor}}
+	js, err := fetch(ctx, gqlReq(endpoint, vars))
 	if err != nil {
 		return types.Result[types.User]{}, err
 	}
@@ -429,8 +411,11 @@ func GraphCommunityHashtags(ctx context.Context, id, hashtag, after string) (typ
 		return types.Timeline{}, nil
 	}
 	safeTag := strings.NewReplacer(`"`, "", `\`, "").Replace(hashtag)
-	vars := format(communityHashtagsVars, id, cursorParam(after), safeTag)
-	return communityTimeline(ctx, gqlReq(graphCommunityHashtags, vars, ""), after)
+	vars := obj{
+		{"communityId", id}, {"cursor", after}, {"count", 20},
+		{"hashtags", []string{safeTag}}, {"withCommunity", true},
+	}
+	return communityTimeline(ctx, gqlReq(graphCommunityHashtags, vars), after)
 }
 
 // GraphListTweets fetches a page of a list's timeline.
@@ -438,7 +423,7 @@ func GraphListTweets(ctx context.Context, id, after string) (types.Timeline, err
 	if id == "" {
 		return types.Timeline{}, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphListTweets, format(restIdVars, id, cursorParam(after), "20"), ""))
+	js, err := fetch(ctx, gqlReq(graphListTweets, obj{{"rest_id", id}, {"cursor", after}, {"count", 20}}))
 	if err != nil {
 		return types.Timeline{}, err
 	}
@@ -447,8 +432,8 @@ func GraphListTweets(ctx context.Context, id, after string) (types.Timeline, err
 
 // GraphListBySlug fetches the list slug owned by the user name.
 func GraphListBySlug(ctx context.Context, name, slug string) (types.List, error) {
-	vars := obj{{"screenName", name}, {"listSlug", slug}}.String()
-	js, err := fetch(ctx, gqlReq(graphListBySlug, vars, ""))
+	vars := obj{{"screenName", name}, {"listSlug", slug}}
+	js, err := fetch(ctx, gqlReq(graphListBySlug, vars))
 	if err != nil {
 		return types.List{}, err
 	}
@@ -457,7 +442,7 @@ func GraphListBySlug(ctx context.Context, name, slug string) (types.List, error)
 
 // GraphList fetches a list by ID.
 func GraphList(ctx context.Context, id string) (types.List, error) {
-	js, err := fetch(ctx, gqlReq(graphListById, obj{{"listId", id}}.String(), ""))
+	js, err := fetch(ctx, gqlReq(graphListById, obj{{"listId", id}}))
 	if err != nil {
 		return types.List{}, err
 	}
@@ -475,11 +460,9 @@ func GraphListMembers(ctx context.Context, list types.List, after string) (types
 		{"withDownvotePerspective", false},
 		{"withReactionsMetadata", false},
 		{"withReactionsPerspective", false},
+		{"cursor", after},
 	}
-	if after != "" {
-		vars = vars.with("cursor", after)
-	}
-	js, err := fetchRawJSON(ctx, gqlReq(graphListMembers, vars.String(), ""))
+	js, err := fetchRawJSON(ctx, gqlReq(graphListMembers, vars))
 	if err != nil {
 		return types.Result[types.User]{}, err
 	}
@@ -509,7 +492,7 @@ func TweetByRestID(ctx context.Context, id string) (*types.Tweet, error) {
 	} else if !fxFailed(err) {
 		return nil, err
 	}
-	js, err = fetch(ctx, gqlReq(graphTweetResult, obj{{"rest_id", id}}.String(), ""))
+	js, err = fetch(ctx, gqlReq(graphTweetResult, obj{{"rest_id", id}}))
 	if err != nil {
 		return nil, err
 	}
@@ -566,7 +549,7 @@ func GraphEditHistory(ctx context.Context, id string) (types.EditHistory, error)
 	if id == "" {
 		return types.EditHistory{}, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphTweetEditHistory, format(tweetEditHistoryVars, id), ""))
+	js, err := fetch(ctx, gqlReq(graphTweetEditHistory, obj{{"tweetId", id}, {"withQuickPromoteEligibilityTweetFields", true}}))
 	if err != nil {
 		return types.EditHistory{}, err
 	}
@@ -582,7 +565,10 @@ func GraphRetweeters(ctx context.Context, id, after string) (types.UsersTimeline
 	if !fxFailed(err) {
 		return res, err
 	}
-	js, err := fetch(ctx, gqlReq(graphRetweeters, format(reactorsVars, id, cursorParam(after)), ""))
+	js, err := fetch(ctx, gqlReq(graphRetweeters, obj{
+		{"tweetId", id}, {"cursor", after}, {"count", 20},
+		{"enableRanking", true}, {"includePromotedContent", true},
+	}))
 	if err != nil {
 		return types.UsersTimeline{}, err
 	}
@@ -594,7 +580,7 @@ func GraphBirdwatchNotes(ctx context.Context, id string) (types.BirdwatchNotes, 
 	if id == "" {
 		return types.BirdwatchNotes{}, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphBirdwatchNotes, format(birdwatchNotesVars, id), ""))
+	js, err := fetch(ctx, gqlReq(graphBirdwatchNotes, obj{{"tweet_id", id}}))
 	if err != nil {
 		return types.BirdwatchNotes{}, err
 	}
@@ -606,11 +592,8 @@ func GraphBirdwatchHistory(ctx context.Context, alias, after string) (types.Bird
 	if alias == "" {
 		return types.BirdwatchHistory{}, nil
 	}
-	vars := obj{{"count", 10}, {"alias", alias}}
-	if after != "" {
-		vars = vars.with("cursor", after)
-	}
-	js, err := fetch(ctx, gqlReq(graphBirdwatchContributorNotes, vars.String(), ""))
+	vars := obj{{"count", 10}, {"alias", alias}, {"cursor", after}}
+	js, err := fetch(ctx, gqlReq(graphBirdwatchContributorNotes, vars))
 	if err != nil {
 		return types.BirdwatchHistory{}, err
 	}
@@ -622,7 +605,7 @@ func GraphBirdwatchOneNote(ctx context.Context, noteID string) (types.BirdwatchS
 	if noteID == "" {
 		return types.BirdwatchSingleNote{}, nil
 	}
-	js, err := fetch(ctx, gqlReq(graphBirdwatchOneNote, format(birdwatchOneNoteVars, noteID), ""))
+	js, err := fetch(ctx, gqlReq(graphBirdwatchOneNote, obj{{"note_id", noteID}}))
 	if err != nil {
 		return types.BirdwatchSingleNote{}, err
 	}
@@ -631,7 +614,7 @@ func GraphBirdwatchOneNote(ctx context.Context, noteID string) (types.BirdwatchS
 
 // GraphBirdwatchGlobalTimeline fetches the posts with recent community notes.
 func GraphBirdwatchGlobalTimeline(ctx context.Context) (types.Timeline, error) {
-	js, err := fetch(ctx, gqlReq(graphBirdwatchGlobalTimeline, birdwatchGlobalTimelineVars, ""))
+	js, err := fetch(ctx, gqlReq(graphBirdwatchGlobalTimeline, obj{{"count", 200}}))
 	if err != nil {
 		return types.Timeline{}, err
 	}

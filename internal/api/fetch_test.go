@@ -28,7 +28,7 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 )
 
-var testReq = gqlReq("abc123/TestOperation", `{"a":1}`, `{"t":true}`)
+var testReq = gqlReq(graphUserArticles, obj{{"a", 1}})
 
 func gzipped(t *testing.T, s string) []byte {
 	t.Helper()
@@ -80,11 +80,11 @@ func TestFetchSendsCookieRequestAndRecordsRateLimit(t *testing.T) {
 	if err != nil || !js.Get("data.ok").Bool() {
 		t.Fatalf("got %s, %v", js.Raw, err)
 	}
-	if got.Host != "x.com" || got.URL.Path != "/i/api/graphql/abc123/TestOperation" {
+	if got.Host != "x.com" || got.URL.Path != "/i/api/graphql/"+graphUserArticles {
 		t.Fatalf("requested %s%s", got.Host, got.URL.Path)
 	}
 	wantQuery := "variables=" + url.QueryEscape(`{"a":1}`) + "&features=" + url.QueryEscape(gqlFeatures) +
-		"&fieldToggles=" + url.QueryEscape(`{"t":true}`)
+		"&fieldToggles=" + url.QueryEscape(userTweetsFieldToggles)
 	if got.URL.RawQuery != wantQuery {
 		t.Fatalf("query %s\nwant  %s", got.URL.RawQuery, wantQuery)
 	}
@@ -100,7 +100,7 @@ func TestFetchSendsCookieRequestAndRecordsRateLimit(t *testing.T) {
 		if s.Pending != 0 {
 			t.Fatal("sessions must be released")
 		}
-		if rl, ok := s.APIs["abc123/TestOperation"]; ok && rl.Remaining == 40 && rl.Reset == reset {
+		if rl, ok := s.APIs[graphUserArticles]; ok && rl.Remaining == 40 && rl.Reset == reset {
 			found = true
 		}
 	}
@@ -350,11 +350,11 @@ func TestOAuthHeader(t *testing.T) {
 }
 
 func TestOAuthRequestTarget(t *testing.T) {
-	tg := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}.String(), "").target(auth.OAuth)
+	tg := gqlReq(graphTweetResult, obj{{"rest_id", "20"}}).target(auth.OAuth)
 	if !strings.HasPrefix(tg.url, "https://api.x.com/graphql/"+graphTweetResult+"?variables=") || tg.path != "/graphql/"+graphTweetResult {
 		t.Fatalf("target %+v", tg)
 	}
-	tg = restReq(restLiveStream + "key").target(auth.Cookie)
+	tg = request(restLiveStream+"key", "").target(auth.Cookie)
 	if tg.url != "https://x.com/i/api/1.1/live_video_stream/status/key" {
 		t.Fatalf("REST target %+v", tg)
 	}
@@ -440,8 +440,8 @@ func TestCookieRequestsGetTransactionIDs(t *testing.T) {
 
 func TestGrok429CoolsDownOnlyTranslation(t *testing.T) {
 	addCookieSessions(t, 2)
-	grok := apiReq{cookie: apiURL{endpoint: "2/grok/translation.json"}}
-	s, err := auth.GetCookieSession(grok.auth())
+	grok := auth.Req{Endpoint: "2/grok/translation.json"}
+	s, err := auth.GetCookieSession(grok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestGrok429CoolsDownOnlyTranslation(t *testing.T) {
 	auth.Release(s)
 
 	for range 10 {
-		next, err := auth.GetCookieSession(grok.auth())
+		next, err := auth.GetCookieSession(grok)
 		if err != nil {
 			t.Fatal(err)
 		}

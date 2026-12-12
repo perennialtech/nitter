@@ -20,7 +20,7 @@ import (
 	"github.com/perennialtech/nitter/internal/types"
 )
 
-var request = Req{Cookie: "UserTweets"}
+var request = Req{Endpoint: "UserTweets"}
 
 // setup clears the pools and applies the given settings for one test.
 func setup(t *testing.T, poolSize, maxReqs int) {
@@ -460,7 +460,7 @@ func TestRateLimitedSessionsAreSkipped(t *testing.T) {
 	if _, err := GetSession(request); !errors.Is(err, types.ErrNoSessions) {
 		t.Fatalf("a session with 10 or fewer requests left must not be used, got %v", err)
 	}
-	other := Req{Cookie: "Other"}
+	other := Req{Endpoint: "Other"}
 	s, err := GetSession(other)
 	if err != nil || s != limited {
 		t.Fatalf("other endpoints must still use the session: %v %v", s, err)
@@ -471,14 +471,14 @@ func TestRateLimitedSessionsAreSkipped(t *testing.T) {
 	if _, err := GetSession(other); !errors.Is(err, types.ErrNoSessions) {
 		t.Fatalf("a limited session must not be used, got %v", err)
 	}
-	if _, err := GetSession(Req{Cookie: "Third"}); !errors.Is(err, types.ErrNoSessions) {
+	if _, err := GetSession(Req{Endpoint: "Third"}); !errors.Is(err, types.ErrNoSessions) {
 		t.Fatalf("global limit ignored: %v", err)
 	}
 }
 
 func TestSuspendedSessionsCanUseCommunitySearch(t *testing.T) {
 	setup(t, 1, 2)
-	search := Req{Cookie: "CommunitiesSearchQuery", OAuth: "CommunitiesSearchQuery"}
+	search := Req{Endpoint: "CommunitiesSearchQuery"}
 	for _, line := range []string{
 		`{"kind":"cookie","auth_token":"a","ct0":"c","suspended":true}`,
 		`{"oauth_token":"123-a","oauth_token_secret":"secret","suspended":"TRUE"}`,
@@ -506,7 +506,7 @@ func TestSuspendedSessionsCanUseCommunitySearch(t *testing.T) {
 		mu.Lock()
 		sessionPool = append(sessionPool, ready)
 		mu.Unlock()
-		s, err = GetSession(Req{Cookie: "BroadcastQuery", OAuth: "BroadcastQuery", PreferActive: true})
+		s, err = GetSession(Req{Endpoint: "BroadcastQuery", PreferActive: true})
 		if err != nil || s != ready {
 			t.Fatalf("broadcast did not acquire recovered session: %v", err)
 		}
@@ -626,7 +626,7 @@ func TestSessionSelectionPrefersActiveOrSuspended(t *testing.T) {
 
 	// Regular endpoints prefer suspended sessions to preserve active ones.
 	for range 10 {
-		s, err := GetSession(Req{Cookie: "profile", OAuth: "profile"})
+		s, err := GetSession(Req{Endpoint: "profile"})
 		if err != nil || s != suspended {
 			t.Fatalf("regular endpoint got %v, %v; want suspended", s, err)
 		}
@@ -634,7 +634,7 @@ func TestSessionSelectionPrefersActiveOrSuspended(t *testing.T) {
 	}
 
 	// PreferActive endpoints pick active sessions first.
-	preferActive := Req{Cookie: "broadcast", OAuth: "broadcast", PreferActive: true}
+	preferActive := Req{Endpoint: "broadcast", PreferActive: true}
 	for range 10 {
 		s, err := GetSession(preferActive)
 		if err != nil || s != active {

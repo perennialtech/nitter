@@ -70,22 +70,11 @@ func NewGuestSession(token string) *Session {
 	return &Session{Kind: Guest, GuestToken: token, guestCreated: time.Now().Unix()}
 }
 
-// Req names the endpoint a request uses for each session kind, which is what
-// rate limits are tracked by.
-// PreferActive prefers non-suspended accounts while falling back to suspended
-// ones when none are ready.
+// Req identifies the rate limit shared by requests to an endpoint.
 type Req struct {
-	OAuth        string
-	Cookie       string
+	Endpoint string
+	// Prefer active accounts, falling back to suspended accounts if necessary.
 	PreferActive bool
-}
-
-// Endpoint is the endpoint req uses with s.
-func (r Req) Endpoint(s *Session) string {
-	if s.Kind == OAuth {
-		return r.OAuth
-	}
-	return r.Cookie
 }
 
 // String identifies s in logs without its credentials.
@@ -129,7 +118,7 @@ func ParseSession(line string) (*Session, error) {
 	if kind == "" {
 		kind = "oauth"
 	}
-	username := field(js, "username", "username")
+	username := js.Get("username").String()
 	suspended := strings.EqualFold(js.Get("suspended").String(), "true")
 
 	switch kind {
@@ -153,7 +142,7 @@ func ParseSession(line string) (*Session, error) {
 		}, nil
 	case "cookie":
 		var id int64
-		if idStr := field(js, "id", "id"); idStr != "" {
+		if idStr := js.Get("id").String(); idStr != "" {
 			var err error
 			if id, err = strconv.ParseInt(idStr, 10, 64); err != nil {
 				return nil, fmt.Errorf("cookie session id: %w", err)
@@ -164,7 +153,7 @@ func ParseSession(line string) (*Session, error) {
 			ID:        id,
 			Username:  username,
 			AuthToken: field(js, "authToken", "auth_token"),
-			Ct0:       field(js, "ct0", "ct0"),
+			Ct0:       js.Get("ct0").String(),
 			suspended: suspended,
 		}, nil
 	}

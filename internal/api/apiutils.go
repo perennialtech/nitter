@@ -108,38 +108,19 @@ func cfTitle(body string) string {
 
 type param struct{ key, value string }
 
-type apiURL struct {
-	endpoint string
-	params   []param
-	skipTid  bool
-}
-
-// apiReq is one request, as it is made with each kind of session.
 type apiReq struct {
-	oauth        apiURL
-	cookie       apiURL
-	preferActive bool
+	auth.Req
+	query string
 }
 
-func (r apiReq) auth() auth.Req {
-	return auth.Req{
-		OAuth:        r.oauth.endpoint,
-		Cookie:       r.cookie.endpoint,
-		PreferActive: r.preferActive,
-	}
-}
-
-func (r apiReq) forKind(kind auth.Kind) apiURL {
-	if kind == auth.OAuth {
-		return r.oauth
-	}
-	return r.cookie
+func request(endpoint, query string) apiReq {
+	return apiReq{Req: auth.Req{Endpoint: endpoint}, query: query}
 }
 
 // apiName names a request in the call stats: GraphQL endpoints are
 // "<query id>/<operation>", counted by operation.
 func (r apiReq) apiName() string {
-	e := r.cookie.endpoint
+	e := r.Endpoint
 	return e[strings.LastIndexByte(e, '/')+1:]
 }
 
@@ -167,19 +148,18 @@ type target struct {
 }
 
 func (r apiReq) target(kind auth.Kind) target {
-	u := r.forKind(kind)
 	base, basePath := "https://x.com", "/i/api/"
 	if kind == auth.OAuth {
 		base, basePath = "https://api.x.com", "/"
 	}
 	prefix := "graphql/"
-	if strings.HasPrefix(u.endpoint, "1.1/") || strings.HasPrefix(u.endpoint, "2/") {
+	if strings.HasPrefix(r.Endpoint, "1.1/") || strings.HasPrefix(r.Endpoint, "2/") {
 		prefix = ""
 	}
-	path := basePath + prefix + u.endpoint
+	path := basePath + prefix + r.Endpoint
 	full := base + path
-	if q := encodeQuery(u.params); q != "" {
-		full += "?" + q
+	if r.query != "" {
+		full += "?" + r.query
 	}
 	return target{url: full, path: path}
 }
@@ -188,24 +168,9 @@ func isRestV2(path string) bool {
 	return strings.Contains(path, "/2/timeline/")
 }
 
-// percentEncode is the OAuth 1.0 encoding: everything but unreserved
-// characters, with uppercase hex.
+// OAuth uses percent-encoded spaces, unlike form query strings.
 func percentEncode(s string) string {
-	const hex = "0123456789ABCDEF"
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9',
-			c == '-', c == '.', c == '_', c == '~':
-			b.WriteByte(c)
-		default:
-			b.WriteByte('%')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&0xf])
-		}
-	}
-	return b.String()
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
 // oauthHeader signs a GET of rawURL with HMAC-SHA1, as the Nim oauth 0.11
@@ -234,7 +199,7 @@ func oauthHeader(rawURL, token, tokenSecret string, timestamp int64) string {
 		}
 		base += u.EscapedPath()
 	}
-	for _, pair := range strings.Split(query, "&") {
+	for pair := range strings.SplitSeq(query, "&") {
 		if k, v, ok := strings.Cut(pair, "="); ok {
 			params = append(params, [2]string{k, v})
 		}
@@ -360,9 +325,9 @@ func activateGuestToken(ctx context.Context) (*auth.Session, error) {
 	return auth.NewGuestSession(strings.Clone(token.Str)), nil
 }
 
-func getAndValidateSession(ctx context.Context, req apiReq) (*auth.Session, error) {
+func getAndValidateSession(ctx context.Context, req auth.Req) (*auth.Session, error) {
 	if flags.GuestAuth {
-		s, err := auth.GetReadyGuestSession(ctx, req.auth(), activateGuestToken)
+		s, err := auth.GetReadyGuestSession(ctx, req, activateGuestToken)
 		if err != nil {
 			return nil, err
 		}
@@ -374,7 +339,7 @@ func getAndValidateSession(ctx context.Context, req apiReq) (*auth.Session, erro
 		return s, nil
 	}
 
-	s, err := auth.GetSession(req.auth())
+	s, err := auth.GetSession(req)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +359,7 @@ func hasHeader(h http.Header, key string) bool {
 	return len(h.Values(key)) > 0
 }
 
-func recordRateLimit(s *auth.Session, req apiReq, h http.Header) error {
+func recordRateLimit(s *auth.Session, req auth.Req, h http.Header) error {
 	if cache := h.Get(npCache); cache == "HIT" || cache == "STALE" || !hasHeader(h, rlRemaining) {
 		return nil
 	}
@@ -410,14 +375,14 @@ func recordRateLimit(s *auth.Session, req apiReq, h http.Header) error {
 	if err != nil {
 		return err
 	}
-	auth.SetRateLimit(s, req.auth(), remaining, reset, limit)
+	auth.SetRateLimit(s, req, remaining, reset, limit)
 	return nil
 }
 
 // recordTranslationRateLimit records Grok's rate limit. A 429 cools down only
 // the translation endpoint of s, until the reported reset or for retry-after
 // seconds.
-func recordTranslationRateLimit(s *auth.Session, req apiReq, status int, h http.Header) {
+func recordTranslationRateLimit(s *auth.Session, req auth.Req, status int, h http.Header) {
 	if status != http.StatusTooManyRequests {
 		_ = recordRateLimit(s, req, h)
 		return
@@ -435,7 +400,7 @@ func recordTranslationRateLimit(s *auth.Session, req apiReq, status int, h http.
 	if reset > now {
 		retryAt = reset
 	}
-	auth.SetRateLimit(s, req.auth(), 0, retryAt, int(headerInt(rlLimit, 0)))
+	auth.SetRateLimit(s, req, 0, retryAt, int(headerInt(rlLimit, 0)))
 }
 
 // errInvalidSession makes fetchOnce drop the session from the pool and fail
@@ -510,7 +475,7 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 		}
 	}()
 
-	h, err := genHeaders(ctx, s, t, req.forKind(s.Kind).skipTid)
+	h, err := genHeaders(ctx, s, t, false)
 	if err != nil {
 		return "", err
 	}
@@ -528,7 +493,7 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 		return "", types.ErrRateLimited
 	}
 
-	if err := recordRateLimit(s, req, resp.header); err != nil {
+	if err := recordRateLimit(s, req.Req, resp.header); err != nil {
 		return "", fmt.Errorf("rate limit headers: %w", err)
 	}
 
@@ -564,7 +529,7 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 					return "", errInvalidSession
 				case containsAny(codes, types.ErrRateLimitedCode):
 					// rate limit hit, resets after 24 hours
-					auth.SetLimited(s, req.auth())
+					auth.SetLimited(s, req.Req)
 					if s.Kind == auth.Guest {
 						return "", errInvalidSession
 					}
@@ -593,7 +558,7 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 func retry(ctx context.Context, req apiReq, process func(body string) (string, error)) (string, error) {
 	name := req.apiName()
 	for i := range maxRetries {
-		s, err := getAndValidateSession(ctx, req)
+		s, err := getAndValidateSession(ctx, req.Req)
 		var body string
 		if err == nil {
 			body, err = fetchOnce(ctx, req, s, process)
@@ -612,10 +577,10 @@ func retry(ctx context.Context, req apiReq, process func(body string) (string, e
 		}
 
 		if s == nil {
-			log.Printf("[sessions] Rate limited, retrying %s request (%d/%d)...", req.cookie.endpoint, i, maxRetries)
+			log.Printf("[sessions] Rate limited, retrying %s request (%d/%d)...", req.Endpoint, i, maxRetries)
 		} else {
 			log.Printf("[sessions] Rate limited, retrying %s request (%d/%d)..., session: %s",
-				req.auth().Endpoint(s), i, maxRetries, s)
+				req.Endpoint, i, maxRetries, s)
 		}
 		if retryDelay > 0 {
 			select {
@@ -655,7 +620,7 @@ func fetch(ctx context.Context, req apiReq) (gjson.Result, error) {
 func fetchValidated(ctx context.Context, req apiReq, validate func(gjson.Result) error) (gjson.Result, error) {
 	body, err := retry(ctx, req, func(body string) (string, error) {
 		if !isJSONStart(body) {
-			log.Printf("non-JSON response: %s --- API: %s", body, req.cookie.endpoint)
+			log.Printf("non-JSON response: %s --- API: %s", body, req.Endpoint)
 			if validate != nil {
 				return "", validate(gjson.Result{})
 			}
@@ -666,7 +631,7 @@ func fetchValidated(ctx context.Context, req apiReq, validate func(gjson.Result)
 		}
 		js := gjson.Parse(body)
 		if code := getError(js); !slices.Contains(errorsToSkip, code) {
-			log.Printf("Fetch error, API: %s, error: %d", req.cookie.endpoint, code)
+			log.Printf("Fetch error, API: %s, error: %d", req.Endpoint, code)
 			if slices.Contains([]types.ErrorCode{types.ErrExpiredToken, types.ErrBadToken, types.ErrLocked, types.ErrCouldntAuth}, code) {
 				return "", errInvalidSession
 			}
@@ -686,7 +651,7 @@ func fetchValidated(ctx context.Context, req apiReq, validate func(gjson.Result)
 func fetchRaw(ctx context.Context, req apiReq) (string, error) {
 	return retry(ctx, req, func(body string) (string, error) {
 		if !isJSONStart(body) {
-			log.Printf("non-JSON response: %s --- API: %s", body, req.cookie.endpoint)
+			log.Printf("non-JSON response: %s --- API: %s", body, req.Endpoint)
 			return "", nil
 		}
 		return body, nil
@@ -710,11 +675,8 @@ func PostGrokTranslation(ctx context.Context, id, dstLang, contentType string) (
 		return "", fmt.Errorf("%w: translation requires cookie sessions", types.ErrInternal)
 	}
 	const endpoint = "2/grok/translation.json"
-	req := apiReq{
-		cookie: apiURL{endpoint: endpoint, skipTid: true},
-		oauth:  apiURL{endpoint: endpoint, skipTid: true},
-	}
-	s, err := auth.GetCookieSession(req.auth())
+	req := auth.Req{Endpoint: endpoint}
+	s, err := auth.GetCookieSession(req)
 	if err != nil {
 		return "", err
 	}

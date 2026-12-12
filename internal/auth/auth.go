@@ -112,7 +112,7 @@ func isLimited(s *Session, req Req) bool {
 	if s == nil {
 		return true
 	}
-	api := req.Endpoint(s)
+	api := req.Endpoint
 	if s.limited {
 		if now()-s.limitedAt > hourInSeconds {
 			s.limited = false
@@ -358,7 +358,7 @@ func GetSession(req Req) (*Session, error) {
 		ready = secondary
 	}
 	if len(ready) == 0 {
-		logf("no sessions available for API: %s", req.Cookie)
+		logf("no sessions available for API: %s", req.Endpoint)
 		return nil, types.ErrNoSessions
 	}
 	s := ready[rand.IntN(len(ready))]
@@ -397,7 +397,7 @@ func GetCookieSession(req Req) (*Session, error) {
 func SetLimited(s *Session, req Req) {
 	mu.Lock()
 	defer mu.Unlock()
-	api := req.Endpoint(s)
+	api := req.Endpoint
 	s.limited = true
 	s.limitedAt = now()
 	logf("rate limited by api: %s, reqs left: %d, %s", api, s.apis[api].Remaining, s)
@@ -407,7 +407,7 @@ func SetLimited(s *Session, req Req) {
 func SetRateLimit(s *Session, req Req, remaining int, reset int64, limit int) {
 	mu.Lock()
 	defer mu.Unlock()
-	api := req.Endpoint(s)
+	api := req.Endpoint
 	// concurrent responses can arrive out of order; keep the newest values
 	if rl, ok := s.apis[api]; ok {
 		if rl.Reset >= reset && rl.Remaining < remaining {

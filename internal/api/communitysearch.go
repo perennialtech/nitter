@@ -17,12 +17,7 @@ const (
 )
 
 func communitySearch(ctx context.Context, endpoint, key, text, after string) (gjson.Result, error) {
-	vars := obj{}.with(key, text)
-	if after != "" {
-		vars = vars.with("cursor", after)
-	}
-	req := gqlReq(endpoint, vars.String(), "")
-	return fetch(ctx, req)
+	return fetch(ctx, gqlReq(endpoint, obj{{key, text}, {"cursor", after}}))
 }
 
 func GraphCommunitySearch(ctx context.Context, q types.Query, after string) (types.Result[types.Community], error) {
