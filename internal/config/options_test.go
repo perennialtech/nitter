@@ -44,22 +44,15 @@ func TestOptionsAreDocumented(t *testing.T) {
 }
 
 // nonDefault returns a valid value for o other than its default.
-func nonDefault(t *testing.T, o Option) string {
-	switch o.kind {
-	case kindInt:
-		n, err := strconv.Atoi(o.Default)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strconv.Itoa(n + 1)
-	case kindBool:
-		b, err := ParseBool(o.Default)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strconv.FormatBool(!b)
+func nonDefault(o Option) string {
+	switch v := o.Default.(type) {
+	case int:
+		return strconv.Itoa(v + 1)
+	case bool:
+		return strconv.FormatBool(!v)
+	default:
+		return o.Default.(string) + "x"
 	}
-	return o.Default + "x"
 }
 
 // TestOptionsCoverConfig checks that every Config field is set from an
@@ -73,7 +66,7 @@ func TestOptionsCoverConfig(t *testing.T) {
 	def := reflect.ValueOf(*defaults)
 	covered := map[string]bool{"Preferences": true}
 	for _, o := range Options {
-		c, err := FromFile(File{o.Section: {o.Key: nonDefault(t, o)}})
+		c, err := FromFile(File{o.Section: {o.Key: nonDefault(o)}})
 		if err != nil {
 			t.Fatalf("%s.%s: %v", o.Section, o.Key, err)
 		}

@@ -1,193 +1,137 @@
 # Nitter
 
-A free and open source alternative Twitter front-end focused on privacy and
-performance. \
-Inspired by the [Invidious](https://github.com/iv-org/invidious) project.
+Nitter is an [AGPLv3](LICENSE) frontend for Twitter (X), inspired by
+[Invidious](https://github.com/iv-org/invidious). Browse profiles, posts and
+RSS feeds without ads or JavaScript. Nitter proxies media by default.
+Enabling `directMedia` or disabling `proxyVideos` can expose your IP address
+to Twitter's media servers.
 
-[![Build and publish OCI images](https://github.com/perennialtech/nitter/actions/workflows/build-docker.yml/badge.svg)](https://github.com/perennialtech/nitter/actions/workflows/build-docker.yml)
-[![License](https://img.shields.io/github/license/perennialtech/nitter?style=flat)](LICENSE)
+[Public instances](https://github.com/zedeus/nitter/wiki/Instances) ·
+[Browser extensions](https://github.com/zedeus/nitter/wiki/Extensions) ·
+[Screenshot](screenshot.png) · [Development](AGENTS.md)
 
-## Features
+## Run locally
 
-This fork includes the Catppuccin Latte, Frappé, Macchiato, and Mocha themes,
-available under **Preferences → Theme**. Prebuilt images are published to
-[GitHub Container Registry](https://github.com/perennialtech/nitter/pkgs/container/nitter).
+Install [Go 1.27 or newer](https://go.dev/doc/install), `make` and `sassc`.
 
-- No JavaScript required
-- Zero ads
-- Nitter proxies media by default. Visitors who enable `directMedia` send
-  media requests directly to Twitter's CDN.
-- The backend fetches Twitter pages without exposing your browser fingerprint
-- Uses Twitter's unofficial API (no developer account required)
-- Lightweight
-- RSS feeds (instance-specific, often disabled due to abuse)
-- Themes
-- Mobile support (responsive design)
-- AGPLv3 licensed, no proprietary instances permitted
-
-When translation is enabled, append `?tr=1` to `/i/communitynotes/rss`
-to use translations already supplied by X.
-
-Enter a handle to open a profile, or paste a post link to open it. Text
-searches cover community posts. Choose Latest posts, Top posts or
-Communities to switch between recent posts, popular posts and community
-discovery. To search a profile's recent original posts, use the Search
-tab on that profile or enter `from:NASA "space station"`.
-
-## Resources
-
-The wiki contains
-[a list of instances](https://github.com/zedeus/nitter/wiki/Instances) and
-[browser extensions](https://github.com/zedeus/nitter/wiki/Extensions)
-maintained by the community.
-
-## Why?
-
-It's impossible to use Twitter without JavaScript enabled, and as of 2024 you
-need to sign up. For privacy-minded folks, preventing JavaScript analytics and
-IP-based tracking is important, but apart from using a VPN and uBlock/uMatrix,
-it's impossible. Despite being behind a VPN and using heavy-duty adblockers,
-you can get accurately tracked with your [browser's
-fingerprint](https://restoreprivacy.com/browser-fingerprinting/), [no
-JavaScript required](https://noscriptfingerprint.com/). This all became
-particularly important after Twitter [removed the
-ability](https://www.eff.org/deeplinks/2020/04/twitter-removes-privacy-option-and-shows-why-we-need-strong-privacy-laws)
-for users to control whether their data gets sent to advertisers.
-
-Using an instance of Nitter (hosted on a VPS for example), you can browse
-Twitter without JavaScript while retaining your privacy. In addition to
-respecting your privacy, Nitter is on average around 15 times lighter than
-Twitter, and in most cases serves pages faster (eg. timelines load 2-4x faster).
-
-## Screenshot
-
-![nitter](/screenshot.png)
-
-## Installation
-
-### Dependencies
-
-- Go 1.27 or newer, see [go.dev/doc/install](https://go.dev/doc/install)
-- sassc, to compile the stylesheets (`sassc` on most distros)
-- make
-
-Here's how to clone the repo and build the binary and stylesheets.
-
-```bash
-$ git clone https://github.com/perennialtech/nitter
-$ cd nitter
-$ make build
-$ cp nitter.example.conf nitter.conf
-```
-
-Set your hostname, port, HMAC key and https (must be correct for cookies) in
-`nitter.conf`. [`nitter.example.conf`](nitter.example.conf) documents every
-setting and its default, and [`nitter.example.env`](nitter.example.env) the
-environment variables Nitter reads, such as the config and sessions file
-paths. Run Nitter by executing `./nitter` or using the systemd service
-below. You should run Nitter behind a reverse proxy such as
-[Nginx](https://github.com/zedeus/nitter/wiki/Nginx) or
-[Apache](https://github.com/zedeus/nitter/wiki/Apache) for security and
-performance reasons.
-
-### Docker
-
-Images are published to `ghcr.io/perennialtech/nitter` after successful CI on
-`master`. The `latest` and `master` tags, and full commit-SHA tags, support both
-`linux/amd64` and `linux/arm64`. Pull request builds do not publish images.
-
-Nitter tries [FxTwitter](https://docs.fxembed.com/api/) first for the data it
-offers. If a handle lookup fails, Nitter reads the public X profile page to
-find the account ID. Profile timelines, media and individual posts work
-without a sessions file. The Tweets tab excludes replies and reposts. The
-default profile RSS feed includes reposts.
-
-For lists, communities and other supported X requests, provide account
-sessions in `sessions.jsonl` using the [session token guide](https://github.com/zedeus/nitter/wiki/Creating-session-tokens).
-Set `"suspended": true` on suspended sessions to exclude them from on-demand
-cookie translation. Community search requires an account session.
-For guest mode, see `guestAuth` in [nitter.example.conf](nitter.example.conf).
-
-First create your config file. The Docker commands mount it into the container,
-so it has to exist on the host beforehand. If you've cloned the repo:
-
-```bash
+```sh
+git clone https://github.com/perennialtech/nitter
+cd nitter
+make build
 cp nitter.example.conf nitter.conf
 ```
 
-If you're using the prebuilt image without a local clone, download
-[`nitter.example.conf`](https://raw.githubusercontent.com/perennialtech/nitter/master/nitter.example.conf)
-and save it as `nitter.conf` instead.
+Edit `nitter.conf` before starting `./nitter`. For local use, set `address`
+to `127.0.0.1`, `hostname` to `localhost:8080` and `https` to `false`.
+Set `hmacKey` to the output of `openssl rand -hex 32`. Open
+[localhost:8080](http://localhost:8080).
 
-To build and run Nitter in Docker:
+For a public instance, set the public hostname and put an HTTPS reverse
+proxy such as [Nginx](https://github.com/zedeus/nitter/wiki/Nginx) or
+[Apache](https://github.com/zedeus/nitter/wiki/Apache) in front of Nitter.
+Set `https` to match the public URL so links and cookies work.
 
-```bash
-docker build -t nitter:latest .
-docker run -v "$(pwd)/nitter.conf:/src/nitter.conf:ro" \
-  -v "$(pwd)/sessions.jsonl:/src/sessions.jsonl:ro" -d --network host nitter:latest
+See [configuration defaults](nitter.example.conf) and
+[environment variables](nitter.example.env) for all settings and file paths.
+
+## Sessions and search
+
+Profiles, media and individual posts work without a sessions file through
+[FxTwitter](https://docs.fxembed.com/api/). The Tweets tab excludes replies
+and reposts. The default profile RSS feed includes reposts.
+
+- Enter a handle or paste a post link to open it.
+- Search recent original posts from a profile's Search tab or enter
+  `from:NASA "space station"`.
+- Other text searches cover community posts. Choose Latest posts, Top posts
+  or Communities to change the scope.
+
+Community search, lists and other X features need account sessions. Follow
+the [session guide](https://github.com/zedeus/nitter/wiki/Creating-session-tokens)
+and save one JSON object per line in `sessions.jsonl`. Keep this file private.
+Set `"suspended": true` on suspended accounts to exclude them from on-demand
+translation. See `guestAuth` in the configuration for guest mode.
+
+When translation is enabled, `/i/communitynotes/rss?tr=1` uses translations
+already supplied by X. Visitors can choose a theme, including the four
+Catppuccin variants, under Preferences.
+
+## Docker
+
+Create `nitter.conf` as above or [download the example](https://raw.githubusercontent.com/perennialtech/nitter/master/nitter.example.conf)
+and edit it. Create both files before mounting them so Docker doesn't create
+directories in their place. Use `touch sessions.jsonl` if you have no sessions.
+Give UID or GID 998 read access to both files.
+
+From a checkout, run `docker compose up -d`. [Compose](compose.yaml) binds
+to the host's loopback interface. Leave `address` set to `0.0.0.0` inside
+the container. For a standalone container, run the following in the directory
+with both files.
+
+```sh
+docker run -d --name nitter -p 127.0.0.1:8080:8080 \
+  -v "$PWD/nitter.conf:/src/nitter.conf:ro" \
+  -v "$PWD/sessions.jsonl:/src/sessions.jsonl:ro" \
+  ghcr.io/perennialtech/nitter:latest
 ```
 
-A prebuilt Docker image is provided as well:
+[Prebuilt images](https://github.com/perennialtech/nitter/pkgs/container/nitter)
+support amd64 and arm64 with `latest`, `master` and full commit SHA tags.
+To build your own, run `docker build -t nitter:latest .` and use
+`nitter:latest` in the command above. Check logs with `docker logs -f nitter`
+and health with `docker exec nitter /src/nitter healthcheck`.
 
-```bash
-docker run -v "$(pwd)/nitter.conf:/src/nitter.conf:ro" \
-  -v "$(pwd)/sessions.jsonl:/src/sessions.jsonl:ro" \
-  -d --network host ghcr.io/perennialtech/nitter:latest
+## systemd
+
+Build with `CGO_ENABLED=0 make build` so DNS works with the
+[service's socket restrictions](nitter.service). The service requires
+both files. Run `touch sessions.jsonl` if needed, then install as root
+from the repository.
+
+```sh
+install -D -m 755 nitter /opt/nitter/nitter
+cp -r public /opt/nitter/
+install -d -m 700 /etc/nitter
+install -m 600 nitter.conf sessions.jsonl /etc/nitter/
+install -m 644 nitter.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nitter.service
 ```
 
-Or run it with `compose.yaml`:
+For guest mode, set `NITTER_GUEST_BEARER_TOKEN` in `/etc/nitter/env` with
+mode 600. Restart with `systemctl restart nitter.service` after changing
+files in `/etc/nitter` or replacing the binary and `public` directory.
+Follow logs with `journalctl -fu nitter.service`.
 
-```bash
-docker compose up -d
-```
+## Trend locations
 
-The Docker and Compose commands mount `nitter.conf` and `sessions.jsonl`
-from the directory you run them in. If a mounted file doesn't
-exist, Docker silently creates a directory in its place and the container fails
-with `not a directory: Are you trying to mount a directory onto a file`. Remove
-that directory and create the file as shown above.
+Use a Where On Earth ID (WOEID) for each trends tab. Some cities also
+have their own IDs.
 
-The image runs as UID and GID 998, so both mounted files have to be readable
-by that user. It has no shell or HTTP client; for a container healthcheck run
-`/src/nitter healthcheck`, as `compose.yaml` does. It exits non-zero unless
-Nitter answers on the port set in `nitter.conf`.
+<details>
+<summary>Worldwide and country WOEIDs</summary>
 
-### systemd
+| Location | WOEID | Location | WOEID | Location | WOEID |
+|---|---:|---|---:|---|---:|
+| Worldwide | 1 | 한국 | 23424868 | Argentina | 23424747 |
+| Australia | 23424748 | Belarus | 23424765 | Belgique | 23424757 |
+| Brasil | 23424768 | Canada | 23424775 | Chile | 23424782 |
+| Colombia | 23424787 | Danmark | 23424796 | Deutschland | 23424829 |
+| Ecuador | 23424801 | España | 23424950 | France | 23424819 |
+| Ghana | 23424824 | Guatemala | 23424834 | India | 23424848 |
+| Indonesia | 23424846 | Ireland | 23424803 | Israel | 23424852 |
+| Italia | 23424853 | Kenya | 23424863 | Latvija | 23424874 |
+| Malaysia | 23424901 | México | 23424900 | Nederland | 23424909 |
+| Nigeria | 23424908 | Norge | 23424910 | Österreich | 23424750 |
+| Pakistan | 23424922 | Panamá | 23424924 | Perú | 23424919 |
+| Philippines | 23424934 | Polska | 23424923 | Portugal | 23424925 |
+| Russia | 23424936 | Singapore | 23424948 | South Africa | 23424942 |
+| Sverige | 23424954 | Thailand | 23424960 | Turkey | 23424969 |
+| Ukraine | 23424976 | United Kingdom | 23424975 | United States | 23424977 |
+| Venezuela | 23424982 | Vietnam | 23424984 | Ελλάδα | 23424833 |
+| الأردن | 23424860 | الامارات | 23424738 | البحرين | 23424753 |
+| الجزائر | 23424740 | السعودية | 23424938 | الكويت | 23424870 |
+| عمان | 23424898 | قطر | 23424930 | لبنان | 23424873 |
+| مصر | 23424802 | 日本 | 23424856 |  |  |
 
-[`nitter.service`](nitter.service) runs Nitter from `/opt/nitter` as a
-throwaway user that can't write anywhere, with its config and sessions in
-`/etc/nitter`. Build the binary with `CGO_ENABLED=0 make build`: the
-service only allows IPv4 and IPv6 sockets, and a cgo build may resolve
-names through glibc modules that need others. The service doesn't start
-without a sessions file, so if you have none, create an empty one with
-`touch sessions.jsonl`. Then, as root in the repo:
-
-```bash
-# install -D -m 755 nitter /opt/nitter/nitter
-# cp -r public /opt/nitter/
-# install -d -m 700 /etc/nitter
-# install -m 600 nitter.conf sessions.jsonl /etc/nitter/
-# install -m 644 nitter.service /etc/systemd/system/
-# systemctl daemon-reload
-# systemctl enable --now nitter.service
-```
-
-For `guestAuth`, put `NITTER_GUEST_BEARER_TOKEN=<token>` in
-`/etc/nitter/env` with mode 600.
-
-systemd copies `nitter.conf` and `sessions.jsonl` for Nitter when the
-service starts, so run `systemctl restart nitter.service` after editing
-them in `/etc/nitter`. To update Nitter, rebuild it, rerun the first two
-commands above and restart the service.
-
-### Logging
-
-Nitter currently prints some errors to stdout, and there is no real logging
-implemented. If you're running Nitter with systemd, you can check stdout like
-this: `journalctl -u nitter.service` (add `--follow` to see just the last 15
-lines). If you're running the Docker image, you can do this:
-`docker logs --follow *nitter container id*`
-
-## Contributing
-
-For build and test instructions, see [AGENTS.md](AGENTS.md).
+</details>
