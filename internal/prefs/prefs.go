@@ -7,8 +7,10 @@ package prefs
 import (
 	"net"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/perennialtech/nitter/internal/config"
@@ -23,17 +25,13 @@ const (
 )
 
 type Pref struct {
-	Name  string
-	Label string
-	Kind  Kind
-	// Checkbox
-	DefaultState bool
-	// Select
-	DefaultOption string
-	Options       []string
-	// Input
-	DefaultInput string
-	Placeholder  string
+	Name        string
+	Label       string
+	Kind        Kind
+	Default     string
+	Options     []string
+	Placeholder string
+	index       int
 	// Doc adds to Label in nitter.example.conf, where the label alone
 	// doesn't say what the preference does.
 	Doc string
@@ -50,15 +48,15 @@ type Category struct {
 }
 
 func checkbox(name string, def bool, label string) Pref {
-	return Pref{Name: name, Label: label, Kind: Checkbox, DefaultState: def}
+	return Pref{Name: name, Label: label, Kind: Checkbox, Default: strconv.FormatBool(def)}
 }
 
 func sel(name, def, label string, options ...string) Pref {
-	return Pref{Name: name, Label: label, Kind: Select, DefaultOption: def, Options: options}
+	return Pref{Name: name, Label: label, Kind: Select, Default: def, Options: options}
 }
 
 func input(name, def, label, placeholder string) Pref {
-	return Pref{Name: name, Label: label, Kind: Input, DefaultInput: def, Placeholder: placeholder}
+	return Pref{Name: name, Label: label, Kind: Input, Default: def, Placeholder: placeholder}
 }
 
 // Categories lists every preference in the order the settings page shows them.
@@ -114,15 +112,6 @@ var Categories = []Category{
 	}},
 }
 
-// All returns every preference in display order.
-func All() []Pref {
-	var out []Pref
-	for _, c := range Categories {
-		out = append(out, c.Prefs...)
-	}
-	return out
-}
-
 type Prefs struct {
 	Theme               string
 	InfiniteScroll      bool
@@ -156,116 +145,58 @@ type Prefs struct {
 	numberFormat *NumberFormat
 }
 
-// field returns a pointer to the field for name: *bool for checkboxes,
-// *string otherwise.
-func (p *Prefs) field(name string) any {
-	switch name {
-	case "theme":
-		return &p.Theme
-	case "infiniteScroll":
-		return &p.InfiniteScroll
-	case "stickyProfile":
-		return &p.StickyProfile
-	case "stickyNav":
-		return &p.StickyNav
-	case "bidiSupport":
-		return &p.BidiSupport
-	case "hideTweetStats":
-		return &p.HideTweetStats
-	case "hideTweetSource":
-		return &p.HideTweetSource
-	case "abbreviateStats":
-		return &p.AbbreviateStats
-	case "hideBanner":
-		return &p.HideBanner
-	case "hidePins":
-		return &p.HidePins
-	case "hideReplies":
-		return &p.HideReplies
-	case "hideRelated":
-		return &p.HideRelated
-	case "hideCommunityNotes":
-		return &p.HideCommunityNotes
-	case "autoTranslate":
-		return &p.AutoTranslate
-	case "squareAvatars":
-		return &p.SquareAvatars
-	case "mp4Playback":
-		return &p.Mp4Playback
-	case "hlsPlayback":
-		return &p.HlsPlayback
-	case "proxyVideos":
-		return &p.ProxyVideos
-	case "directMedia":
-		return &p.DirectMedia
-	case "disableVideoPreload":
-		return &p.DisableVideoPreload
-	case "muteVideos":
-		return &p.MuteVideos
-	case "autoplayGifs":
-		return &p.AutoplayGifs
-	case "compactGallery":
-		return &p.CompactGallery
-	case "gallerySize":
-		return &p.GallerySize
-	case "mediaView":
-		return &p.MediaView
-	case "replaceTwitter":
-		return &p.ReplaceTwitter
-	case "replaceYouTube":
-		return &p.ReplaceYouTube
-	case "replaceReddit":
-		return &p.ReplaceReddit
-	}
-	panic("prefs: unknown preference " + name)
-}
+// All holds the settings in display order. Bind each cookie name to its
+// exported Go field once, before handling requests.
+var All []*Pref
 
-// Bool returns a checkbox preference's value by name.
-func (p *Prefs) Bool(name string) bool { return *p.field(name).(*bool) }
+// Defaults are the preferences for a visitor with no cookies.
+var Defaults Prefs
 
-// String returns a select or input preference's value by name.
-func (p *Prefs) String(name string) string { return *p.field(name).(*string) }
-
-// Defaults are the preferences for a visitor with no cookies. Init applies
-// the [Preferences] overrides from nitter.conf.
-var Defaults = builtinDefaults()
-
-func builtinDefaults() Prefs {
-	var p Prefs
-	for _, pref := range All() {
-		switch f := p.field(pref.Name).(type) {
-		case *bool:
-			*f = pref.DefaultState
-		case *string:
-			if pref.Kind == Select {
-				*f = pref.DefaultOption
-			} else {
-				*f = pref.DefaultInput
+func init() {
+	for _, category := range Categories {
+		for i := range category.Prefs {
+			pref := &category.Prefs[i]
+			name := strings.ToUpper(pref.Name[:1]) + pref.Name[1:]
+			field, ok := reflect.TypeFor[Prefs]().FieldByName(name)
+			kind := reflect.String
+			if pref.Kind == Checkbox {
+				kind = reflect.Bool
 			}
+			if !ok || field.Type.Kind() != kind {
+				panic("invalid preference field: " + name)
+			}
+			pref.index = field.Index[0]
+			All = append(All, pref)
 		}
 	}
-	return p
+	if err := Init(&config.Config{}); err != nil {
+		panic(err)
+	}
+}
+
+func (pref *Pref) field(p *Prefs) reflect.Value {
+	return reflect.ValueOf(p).Elem().Field(pref.index)
 }
 
 // Init sets Defaults from the built-in values and the config overrides.
 func Init(cfg *config.Config) error {
-	Defaults = builtinDefaults()
-	for _, pref := range All() {
+	var p Prefs
+	for _, pref := range All {
 		v := cfg.Preferences[pref.Name]
 		if v == "" {
-			continue
+			v = pref.Default
 		}
-		switch f := Defaults.field(pref.Name).(type) {
-		case *bool:
+		if pref.Kind == Checkbox {
 			b, err := config.ParseBool(v)
 			if err != nil {
 				return err
 			}
-			*f = b
-		case *string:
-			*f = v
+			pref.field(&p).SetBool(b)
+		} else {
+			pref.field(&p).SetString(v)
 		}
 	}
+	Defaults = p
 	return nil
 }
 
@@ -286,20 +217,24 @@ func validReplacementHost(value string) bool {
 }
 
 func (p *Prefs) apply(values map[string]string) {
-	for _, pref := range All() {
+	if len(values) == 0 {
+		return
+	}
+	for _, pref := range All {
 		v, ok := values[pref.Name]
 		if !ok {
 			continue
 		}
-		switch f := p.field(pref.Name).(type) {
-		case *bool:
-			*f = v == "on" || v == "true" || v == "1"
-		case *string:
-			if pref.Kind == Input && !validReplacementHost(v) {
-				continue
+		switch pref.Kind {
+		case Checkbox:
+			pref.field(p).SetBool(v == "on" || v == "true" || v == "1")
+		case Input:
+			if validReplacementHost(v) {
+				pref.field(p).SetString(v)
 			}
-			if pref.Kind == Input || pref.Name == "theme" || slices.Contains(pref.Options, v) {
-				*f = v
+		case Select:
+			if pref.Name == "theme" || slices.Contains(pref.Options, v) {
+				pref.field(p).SetString(v)
 			}
 		}
 	}
@@ -317,42 +252,39 @@ func Parse(cookies, params map[string]string) Prefs {
 	return p
 }
 
+// Value returns the form and cookie representation of a preference.
+func (pref *Pref) Value(p *Prefs) string {
+	f := pref.field(p)
+	if pref.Kind != Checkbox {
+		return f.String()
+	}
+	if f.Bool() {
+		return "on"
+	}
+	return ""
+}
+
 // Encode lists the preferences that differ from Defaults as name=value
 // pairs, the format of the ?prefs= parameter.
 func (p *Prefs) Encode() string {
 	var pairs []string
-	for _, pref := range All() {
-		switch f := p.field(pref.Name).(type) {
-		case *bool:
-			if *f != *Defaults.field(pref.Name).(*bool) {
-				if *f {
-					pairs = append(pairs, pref.Name+"=on")
-				} else {
-					pairs = append(pairs, pref.Name+"=")
-				}
-			}
-		case *string:
-			if *f != *Defaults.field(pref.Name).(*string) {
-				pairs = append(pairs, pref.Name+"="+*f)
-			}
+	for _, pref := range All {
+		if v := pref.Value(p); v != pref.Value(&Defaults) {
+			pairs = append(pairs, pref.Name+"="+v)
 		}
 	}
 	return strings.Join(pairs, ",")
 }
 
-// IsDefault reports whether a submitted settings form value equals the
-// default, in which case its cookie is removed rather than stored.
-func IsDefault(pref Pref, val string) bool {
+// IsDefault reports whether the form value should remove the cookie.
+func (pref *Pref) IsDefault(val string) bool {
 	switch pref.Kind {
 	case Checkbox:
-		return (val == "on") == *Defaults.field(pref.Name).(*bool)
+		return (val == "on") == pref.field(&Defaults).Bool()
 	case Select:
-		def := *Defaults.field(pref.Name).(*string)
-		if pref.Name == "theme" {
-			return val == def
+		if pref.Name != "theme" && !slices.Contains(pref.Options, val) {
+			return true
 		}
-		return !slices.Contains(pref.Options, val) || val == def
-	default:
-		return val == *Defaults.field(pref.Name).(*string)
 	}
+	return val == pref.Value(&Defaults)
 }

@@ -39,8 +39,8 @@ func TestExampleConfLoadsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Preferences) != len(prefs.All()) {
-		t.Errorf("[Preferences] has %d keys, want %d", len(got.Preferences), len(prefs.All()))
+	if len(got.Preferences) != len(prefs.All) {
+		t.Errorf("[Preferences] has %d keys, want %d", len(got.Preferences), len(prefs.All))
 	}
 	builtin := prefs.Defaults
 	t.Cleanup(func() { prefs.Defaults = builtin })

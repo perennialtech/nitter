@@ -5,12 +5,14 @@ package routes
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,19 +37,22 @@ type route struct {
 
 // ctx is one request's state while it's routed.
 type ctx struct {
-	s      *Server
-	w      http.ResponseWriter
-	r      *http.Request
-	params map[string]string
-	query  url.Values
-	p      *prefs.Prefs
+	s        *Server
+	w        http.ResponseWriter
+	r        *http.Request
+	pattern  *regexp.Regexp
+	captures []string
+	query    url.Values
+	p        *prefs.Prefs
 }
 
 // param returns a path parameter, falling back to the query string and
 // then the form body, like Jester's @"name".
 func (c *ctx) param(name string) string {
-	if v, ok := c.params[name]; ok {
-		return v
+	if c.pattern != nil {
+		if i := c.pattern.SubexpIndex(name); i >= 0 {
+			return c.captures[i]
+		}
 	}
 	if c.query.Has(name) {
 		return c.query.Get(name)
@@ -60,7 +65,7 @@ func (c *ctx) param(name string) string {
 
 func (c *ctx) prefs() *prefs.Prefs {
 	if c.p == nil {
-		c.p = c.s.prefs(c.r)
+		c.p = requestPrefs(c.r, c.query)
 	}
 	return c.p
 }
@@ -138,12 +143,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if m == nil {
 			continue
 		}
-		c.params = map[string]string{}
-		for i, name := range rt.pattern.SubexpNames() {
-			if name != "" {
-				c.params[name] = m[i]
-				r.SetPathValue(name, m[i])
-			}
+		c.pattern, c.captures = rt.pattern, m
+		if i := rt.pattern.SubexpIndex("name"); i >= 0 {
+			r.SetPathValue("name", m[i])
 		}
 		err := rt.handle(c)
 		if errors.Is(err, errPass) {
@@ -210,20 +212,20 @@ func (c *ctx) applyURLPrefs() bool {
 		return false
 	}
 	values := map[string]string{}
-	for _, pair := range strings.Split(raw, ",") {
+	for pair := range strings.SplitSeq(raw, ",") {
 		k, v, _ := strings.Cut(pair, "=")
 		if k != "" {
 			values[k] = v
 		}
 	}
-	for _, pref := range prefs.All() {
+	for _, pref := range prefs.All {
 		if v, ok := values[pref.Name]; ok {
 			c.savePref(pref.Name, v, false)
 		} else {
 			c.savePref(pref.Name, "", true)
 		}
 	}
-	q := c.r.URL.Query()
+	q := c.query
 	q.Del("prefs")
 	target := c.r.URL.EscapedPath()
 	if len(q) > 0 {
@@ -238,14 +240,17 @@ func (c *ctx) redirect(target string) error {
 	return nil
 }
 
-// prefs reads the visitor's preferences from cookies and query parameters.
-func (s *Server) prefs(r *http.Request) *prefs.Prefs {
+// requestPrefs reads the visitor's preferences from cookies and query parameters.
+func requestPrefs(r *http.Request, query url.Values) *prefs.Prefs {
+	if query == nil {
+		query = r.URL.Query()
+	}
 	cookies := map[string]string{}
 	for _, ck := range r.Cookies() {
 		cookies[ck.Name] = ck.Value
 	}
 	params := map[string]string{}
-	for k, vs := range r.URL.Query() {
+	for k, vs := range query {
 		params[k] = vs[0]
 	}
 	p := prefs.Parse(cookies, params)
@@ -263,9 +268,9 @@ func (c *ctx) cursor() string {
 
 // fullPath is the request path with nitter's own parameters dropped.
 func (c *ctx) fullPath() string {
-	q := c.r.URL.Query()
+	q := maps.Clone(c.query)
 	for k, vs := range q {
-		if len(vs) == 0 || vs[0] == "" || isNitterParam(k) {
+		if len(vs) == 0 || vs[0] == "" || slices.Contains(utils.NitterParams, k) {
 			q.Del(k)
 		}
 	}
@@ -273,14 +278,6 @@ func (c *ctx) fullPath() string {
 		return c.r.URL.EscapedPath()
 	}
 	return c.r.URL.EscapedPath() + "?" + q.Encode()
-}
-
-func isNitterParam(k string) bool {
-	switch k {
-	case "name", "tab", "id", "list", "referer", "scroll", "prefs":
-		return true
-	}
-	return false
 }
 
 func (c *ctx) refPath() string {
@@ -292,7 +289,7 @@ func (c *ctx) refPath() string {
 
 func names(name string) []string {
 	var out []string
-	for _, n := range strings.Split(strings.Trim(name, "/"), ",") {
+	for n := range strings.SplitSeq(strings.Trim(name, "/"), ",") {
 		if n != "" {
 			out = append(out, n)
 		}

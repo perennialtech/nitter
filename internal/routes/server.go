@@ -74,11 +74,8 @@ func findThemes(staticDir string) ([]string, error) {
 }
 
 func (c *ctx) html(status int, body string) error {
-	c.w.Header().Set("Content-Type", "text/html;charset=utf-8")
 	c.w.Header().Add("Vary", "Accept-Language")
-	c.w.WriteHeader(status)
-	io.WriteString(c.w, body)
-	return nil
+	return c.text(status, "text/html;charset=utf-8", body)
 }
 
 func (c *ctx) text(status int, contentType, body string) error {
@@ -105,7 +102,7 @@ func (c *ctx) fail(status int, msg string) error {
 }
 
 func (s *Server) showError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	body := views.RenderMain(views.RenderError(msg), r, s.cfg, s.prefs(r), views.PageOpts{TitleText: "Error"})
+	body := views.RenderMain(views.RenderError(msg), r, s.cfg, requestPrefs(r, nil), views.PageOpts{TitleText: "Error"})
 	w.Header().Set("Content-Type", "text/html;charset=utf-8")
 	w.WriteHeader(status)
 	io.WriteString(w, body)
@@ -178,9 +175,9 @@ func (s *Server) preferenceRoutes() {
 	})
 	s.get("/settings/@i?", func(c *ctx) error { return c.redirect("/settings") })
 	s.post("/saveprefs", func(c *ctx) error {
-		for _, pref := range prefs.All() {
+		for _, pref := range prefs.All {
 			val := c.param(pref.Name)
-			if prefs.IsDefault(pref, val) {
+			if pref.IsDefault(val) {
 				c.savePref(pref.Name, "", true)
 			} else {
 				c.savePref(pref.Name, val, false)
@@ -189,7 +186,7 @@ func (s *Server) preferenceRoutes() {
 		return c.redirect(c.refPath())
 	})
 	s.post("/resetprefs", func(c *ctx) error {
-		for _, pref := range prefs.All() {
+		for _, pref := range prefs.All {
 			c.savePref(pref.Name, "", true)
 		}
 		return c.redirect("/settings?referer=" + url.QueryEscape(c.refPath()))

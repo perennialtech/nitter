@@ -288,7 +288,7 @@ func (s *Server) handleVideo(w http.ResponseWriter, r *http.Request) {
 		content = safeFetch(r.Context(), u)
 	}
 	if strings.Contains(u, ".m3u8") {
-		p := s.prefs(r)
+		p := requestPrefs(r, nil)
 		content = formatters.ProxifyVideo(safeFetch(r.Context(), u), p.ProxyVideos, u)
 	}
 	w.Header().Set("Content-Type", m3u8Mime)
