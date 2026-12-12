@@ -762,42 +762,29 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 		return result
 	}
 
-	// graphql
-	if rt := js.Get("retweeted_status_result.result"); notNull(rt) {
-		// needed due to weird edgecase where the actual tweet data isn't included
-		if has(rt, "legacy") || has(rt, "rest_id") {
-			retweet := ParseGraphTweet(rt)
-			if retweet.ID != 0 || retweet.Text != "" || retweet.User.ID != "" {
-				if len(retweet.Media) == 0 {
-					outer := newTweet()
-					parseLegacyMediaEntities(js, outer)
-					retweet.Media = outer.Media
-					retweet.Attribution = outer.Attribution
-					retweet.AttributionLink = outer.AttributionLink
-				}
-				retweet.Sensitive = retweet.Sensitive || result.Sensitive
-				result.Retweet = retweet
-				return result
+	// A repost can carry its media on the outer tweet. Only the legacy
+	// retweet envelope also carries attribution for that media.
+	for _, path := range []string{"retweeted_status_result.result", "repostedStatusResults.result"} {
+		rt := js.Get(path)
+		if !has(rt, "legacy") && !has(rt, "rest_id") {
+			continue
+		}
+		retweet := ParseGraphTweet(rt)
+		if retweet.ID == 0 && retweet.Text == "" && retweet.User.ID == "" {
+			continue
+		}
+		if len(retweet.Media) == 0 {
+			outer := newTweet()
+			parseLegacyMediaEntities(js, outer)
+			retweet.Media = outer.Media
+			if path == "retweeted_status_result.result" {
+				retweet.Attribution = outer.Attribution
+				retweet.AttributionLink = outer.AttributionLink
 			}
 		}
-	}
-
-	if reposts := js.Get("repostedStatusResults"); notNull(reposts) {
-		if rt := reposts.Get("result"); notNull(rt) {
-			if has(rt, "legacy") || has(rt, "rest_id") {
-				retweet := ParseGraphTweet(rt)
-				if retweet.ID != 0 || retweet.Text != "" || retweet.User.ID != "" {
-					if len(retweet.Media) == 0 {
-						outer := newTweet()
-						parseLegacyMediaEntities(js, outer)
-						retweet.Media = outer.Media
-					}
-					retweet.Sensitive = retweet.Sensitive || result.Sensitive
-					result.Retweet = retweet
-					return result
-				}
-			}
-		}
+		retweet.Sensitive = retweet.Sensitive || result.Sensitive
+		result.Retweet = retweet
+		return result
 	}
 
 	parseTweetCard(result, jsCard, js.Get("entities.urls"))

@@ -55,7 +55,7 @@ func (s *Server) searchRoutes() {
 				if mentioned {
 					return c.redirect("/" + handle)
 				}
-				if id, err := cache.UserID(ctx, handle); err == nil && id != "" && id != "suspended" {
+				if id, err := cache.UserID(ctx, handle); err == nil && id != "" {
 					return c.redirect("/" + handle)
 				}
 			} else if multipleHandles(q) {

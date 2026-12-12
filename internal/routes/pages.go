@@ -59,37 +59,32 @@ func (s *Server) listRoutes() {
 		return c.redirect("/i/lists/" + l.ID)
 	})
 
-	s.get("/i/lists/@id/?", func(c *ctx) error {
-		if strings.Contains(c.param("id"), ".") {
-			return errPass
-		}
-		ctx := c.r.Context()
-		l, err := cache.List(ctx, "", "", c.param("id"))
-		if err != nil {
-			return err
-		}
-		tl, err := api.GraphListTweets(ctx, l.ID, c.cursor())
-		if err != nil {
-			return err
-		}
-		return respList(c, l, views.RenderTimelineTweets(tl, c.prefs(), c.r.URL.EscapedPath(), nil), tl.Query)
-	})
-
-	s.get("/i/lists/@id/members", func(c *ctx) error {
-		if strings.Contains(c.param("id"), ".") {
-			return errPass
-		}
-		ctx := c.r.Context()
-		l, err := cache.List(ctx, "", "", c.param("id"))
-		if err != nil {
-			return err
-		}
-		members, err := api.GraphListMembers(ctx, l, c.cursor())
-		if err != nil {
-			return err
-		}
-		return respList(c, l, views.RenderTimelineUsers(members, c.prefs(), c.r.URL.EscapedPath()), members.Query)
-	})
+	for _, suffix := range []string{"/?", "/members"} {
+		s.get("/i/lists/@id"+suffix, func(c *ctx) error {
+			id := c.param("id")
+			if strings.Contains(id, ".") {
+				return errPass
+			}
+			ctx := c.r.Context()
+			l, err := cache.List(ctx, "", "", id)
+			if err != nil {
+				return err
+			}
+			path := c.r.URL.EscapedPath()
+			if suffix == "/members" {
+				members, err := api.GraphListMembers(ctx, l, c.cursor())
+				if err != nil {
+					return err
+				}
+				return respList(c, l, views.RenderTimelineUsers(members, c.prefs(), path), members.Query)
+			}
+			tl, err := api.GraphListTweets(ctx, l.ID, c.cursor())
+			if err != nil {
+				return err
+			}
+			return respList(c, l, views.RenderTimelineTweets(tl, c.prefs(), path, nil), tl.Query)
+		})
+	}
 }
 
 func (s *Server) communityRoutes() {
@@ -177,33 +172,20 @@ func (s *Server) resolverRoutes() {
 	})
 }
 
-func parseTweetPath(path string) (username, id string) {
-	parts := strings.Split(path, "/")
-	if len(parts) >= 3 && (parts[1] == "status" || parts[1] == "statuses") {
-		tweetID, _, _ := strings.Cut(parts[2], "?")
-		tweetID, _, _ = strings.Cut(tweetID, "#")
-		if tweetID != "" && allIn(tweetID, isDigit) {
-			return parts[0], tweetID
-		}
+// The instance may be reached under other hostnames, so only the
+// status path determines the embed.
+func parseTweetURL(u string) (username, id string) {
+	u = strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+	host, path, _ := strings.Cut(u, "/")
+	name, path, _ := strings.Cut(path, "/")
+	kind, id, _ := strings.Cut(path, "/")
+	if host == "" || (kind != "status" && kind != "statuses") {
+		return "", ""
 	}
-	return "", ""
-}
-
-// parseTweetURL extracts the username and tweet ID from a Twitter or
-// nitter status URL. URLs on other hosts are accepted too, since the
-// instance can be reached under names other than its hostname.
-func (s *Server) parseTweetURL(u string) (username, id string) {
-	path := strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
-	for _, prefix := range []string{"twitter.com/", "x.com/", "mobile.twitter.com/", "www.twitter.com/",
-		"www.x.com/", s.cfg.Hostname + "/"} {
-		if rest, ok := strings.CutPrefix(path, prefix); ok {
-			return parseTweetPath(rest)
-		}
+	if i := strings.IndexAny(id, "/?#"); i >= 0 {
+		id = id[:i]
 	}
-	if i := strings.IndexByte(path, '/'); i > 0 {
-		return parseTweetPath(path[i+1:])
-	}
-	return "", ""
+	return name, utils.ValidateNumber(id)
 }
 
 func (s *Server) embedRoutes() {
@@ -252,7 +234,7 @@ func (s *Server) embedRoutes() {
 		if u == "" {
 			return c.text(http.StatusBadRequest, "text/plain", "Missing url parameter")
 		}
-		username, tweetID := s.parseTweetURL(u)
+		username, tweetID := parseTweetURL(u)
 		if username == "" || tweetID == "" {
 			return c.text(http.StatusBadRequest, "text/plain", "Invalid tweet URL")
 		}
@@ -305,7 +287,7 @@ func (c *ctx) json(v any) error {
 func (s *Server) articleRoutes() {
 	s.get("/i/article/@id", func(c *ctx) error {
 		id := c.param("id")
-		if !allIn(id, isDigit) {
+		if utils.ValidateNumber(id) == "" {
 			return errPass
 		}
 		ctx := c.r.Context()
@@ -323,7 +305,7 @@ func (s *Server) articleRoutes() {
 		})
 	})
 	redirect := func(c *ctx) error {
-		if strings.Contains(c.param("name"), ".") || !allIn(c.param("id"), isDigit) {
+		if strings.Contains(c.param("name"), ".") || utils.ValidateNumber(c.param("id")) == "" {
 			return errPass
 		}
 		return c.redirect("/i/article/" + c.param("id"))

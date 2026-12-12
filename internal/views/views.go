@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package views renders nitter's pages, RSS feeds and embeds. It is a port
-// of the Karax views in src/views: HTML structure, class names and links
-// match the Nim output so the integration tests in tests/ apply unchanged.
-//
-// All templates are parsed at init. A failed template execution is a
-// programmer error and panics.
+// Package views renders Nitter's pages, RSS feeds and embeds.
 package views
 
 import (
 	"embed"
 	"html"
 	"html/template"
-	"io/fs"
-	"net/url"
 	"strings"
 	texttemplate "text/template"
 
@@ -35,11 +28,7 @@ var (
 func init() {
 	htmlT = template.Must(template.New("").Option("missingkey=zero").Funcs(htmlFuncs()).
 		ParseFS(templateFS, "templates/*.html"))
-	sub, err := fs.Sub(templateFS, "templates/text")
-	if err != nil {
-		panic(err)
-	}
-	textT = texttemplate.Must(texttemplate.New("").Funcs(textFuncs()).ParseFS(sub, "*"))
+	textT = texttemplate.Must(texttemplate.New("").Funcs(textFuncs()).ParseFS(templateFS, "templates/text/*"))
 }
 
 // exec renders a named HTML template.
@@ -98,37 +87,14 @@ const (
 	mediumWebp = "?name=medium&format=webp"
 )
 
-func smallPic(u string, p *prefs.Prefs) string {
+func thumbnail(u string, p *prefs.Prefs, size string) string {
 	if u == "" {
 		return ""
 	}
 	if !strings.Contains(u, "?") && !strings.HasSuffix(u, "placeholder.png") {
-		u += smallWebp
+		u += size
 	}
 	return utils.MediaPicURL(u, p.DirectMedia)
-}
-
-func mediumPic(u string, p *prefs.Prefs) string {
-	if u == "" {
-		return ""
-	}
-	if !strings.Contains(u, "?") && !strings.HasSuffix(u, "placeholder.png") {
-		u += mediumWebp
-	}
-	return utils.MediaPicURL(u, p.DirectMedia)
-}
-
-// encodeURLNoPlus is Nim's encodeUrl(s, usePlus=false): like
-// url.QueryEscape, but spaces become %20.
-func encodeURLNoPlus(s string) string {
-	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
-}
-
-// xmlEscape is Nim's xmltree.escape.
-func xmlEscape(s string) string {
-	return strings.NewReplacer(
-		"&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;",
-	).Replace(s)
 }
 
 type iconData struct {

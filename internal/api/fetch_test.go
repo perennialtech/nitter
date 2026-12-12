@@ -674,11 +674,11 @@ func TestUnavailableFxDoesNotUseRestrictedEndpoints(t *testing.T) {
 			}
 		}
 	}
-	_, err := GraphFollowers(ctx, "123", "")
+	_, err := Connections(ctx, "123", types.QueryFollowers, "")
 	if !errors.Is(err, types.ErrUnavailable) {
 		t.Fatalf("followers: %v", err)
 	}
-	_, err = GraphFollowing(ctx, "123", "")
+	_, err = Connections(ctx, "123", types.QueryFollowing, "")
 	if !errors.Is(err, types.ErrUnavailable) {
 		t.Fatalf("following: %v", err)
 	}

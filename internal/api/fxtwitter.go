@@ -471,15 +471,13 @@ func fxUserSearch(ctx context.Context, query string, count int, after string) (t
 	return parseFxUsers(js, after, types.QueryUsers), nil
 }
 
-// fxConnections lists followers or following; kind is QueryFollowers or
-// QueryFollowing.
-func fxConnections(ctx context.Context, userID string, kind types.QueryKind, count int,
-	after string) (types.Result[types.User], error) {
+// Connections lists the followers or following tab of a profile.
+func Connections(ctx context.Context, userID string, kind types.QueryKind, after string) (types.Result[types.User], error) {
 	if userID == "" {
 		return types.Result[types.User]{}, nil
 	}
 	tab := string(kind)
-	js, err := fxGet(ctx, "profile/"+tab, "profile/id:"+userID+"/"+tab, pageParams(count, after), false)
+	js, err := fxGet(ctx, "profile/"+tab, "profile/id:"+userID+"/"+tab, pageParams(20, after), false)
 	if err != nil {
 		return types.Result[types.User]{}, err
 	}

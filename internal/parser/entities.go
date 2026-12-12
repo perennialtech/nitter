@@ -33,14 +33,9 @@ var (
 	htRegex   = regexp.MustCompile(`(^|[^\w\-_./?])([#$]|＃)([\w_]+)`)
 	htReplace = `${1}<a href="/search?f=tweets&q=%23${3}">${2}${3}</a>`
 
-	xmlEscaper = strings.NewReplacer(
-		"<", "&lt;", ">", "&gt;", "&", "&amp;", `"`, "&quot;", "'", "&apos;")
 	entityEscaper   = strings.NewReplacer("&", unicodeAmp, "<", unicodeOpen, ">", unicodeClose)
 	entityUnescaper = strings.NewReplacer(unicodeAmp, "&amp;", unicodeOpen, xmlOpen, unicodeClose, xmlClose)
 )
-
-// xmlEscape is Nim's xmltree.escape.
-func xmlEscape(s string) string { return xmlEscaper.Replace(s) }
 
 type replaceKind int
 
@@ -130,17 +125,17 @@ func replacedWithText(runes []rune, repls []replaceSlice, start, end int, text f
 			if rep.a+1 <= rep.b {
 				name := string(runes[rep.a+1 : rep.b+1])
 				symbol := string(runes[rep.a])
-				sb.WriteString(`<a href="/search?f=tweets&q=%23` + xmlEscape(name) + `">` +
+				sb.WriteString(`<a href="/search?f=tweets&q=%23` + formatters.EscapeXML(name) + `">` +
 					symbol + name + "</a>")
 			}
 		case rkMention:
-			sb.WriteString(`<a href="` + xmlEscape(rep.url) + `" title="` + xmlEscape(rep.display) +
+			sb.WriteString(`<a href="` + formatters.EscapeXML(rep.url) + `" title="` + formatters.EscapeXML(rep.display) +
 				`">` + string(runes[rep.a:rep.b+1]) + "</a>")
 		case rkURL:
 			if isLinkable(rep.url) {
-				sb.WriteString(`<a href="` + xmlEscape(rep.url) + `">` + xmlEscape(rep.display) + "</a>")
+				sb.WriteString(`<a href="` + formatters.EscapeXML(rep.url) + `">` + formatters.EscapeXML(rep.display) + "</a>")
 			} else {
-				sb.WriteString(xmlEscape(rep.display))
+				sb.WriteString(formatters.EscapeXML(rep.display))
 			}
 		}
 	}
@@ -160,15 +155,13 @@ func linkUsersAndHashtags(s string) string {
 
 // expandBio renders a profile description, which X sends as plain text
 // (unlike tweet text), with its URL entities as links and the mentions and
-// hashtags in the text between them linked. xmlEscape's named entities,
-// unlike html.EscapeString's "&#39;", give the hashtag pattern nothing to
-// match.
+// hashtags in the text between them linked.
 func expandBio(bio string, repls []replaceSlice) string {
 	runes := []rune(bio)
 	repls = deduplicate(repls)
 	sortSlices(repls)
 	return replacedWithText(runes, repls, 0, len(runes), func(s string) string {
-		return linkUsersAndHashtags(xmlEscape(s))
+		return linkUsersAndHashtags(formatters.EscapeXML(s))
 	})
 }
 

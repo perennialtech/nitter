@@ -64,38 +64,25 @@ func TranslationSignature(id string, note bool) string {
 // EncodeURL percent-encodes a whole URL as a single path or query component.
 func EncodeURL(s string) string { return url.QueryEscape(s) }
 
-func encodeB64(s string) string { return base64.URLEncoding.EncodeToString([]byte(s)) }
+// PercentEncode encodes spaces as %20 for cursors and OAuth signatures.
+func PercentEncode(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 
-func VidURL(link string) string {
+func proxyURL(prefix, link string) string {
 	if link == "" {
 		return ""
 	}
-	sig := Hmac(link)
-	if base64Media {
-		return "/video/enc/" + sig + "/" + encodeB64(link)
+	var sig string
+	if prefix == "/video/" {
+		sig = Hmac(link) + "/"
 	}
-	return "/video/" + sig + "/" + EncodeURL(link)
+	if base64Media {
+		return prefix + "enc/" + sig + base64.URLEncoding.EncodeToString([]byte(link))
+	}
+	return prefix + sig + EncodeURL(link)
 }
 
-func PicURL(link string) string {
-	if link == "" {
-		return ""
-	}
-	if base64Media {
-		return "/pic/enc/" + encodeB64(link)
-	}
-	return "/pic/" + EncodeURL(link)
-}
-
-func OrigPicURL(link string) string {
-	if link == "" {
-		return ""
-	}
-	if base64Media {
-		return "/pic/orig/enc/" + encodeB64(link)
-	}
-	return "/pic/orig/" + EncodeURL(link)
-}
+func VidURL(link string) string { return proxyURL("/video/", link) }
+func PicURL(link string) string { return proxyURL("/pic/", link) }
 
 // DirectTwimgURL restores image hosts stripped by the parsers and returns
 // only HTTPS URLs on Nitter's supported twimg hosts.
@@ -145,7 +132,7 @@ func MediaOrigPicURL(link string, direct bool) string {
 			return u.String()
 		}
 	}
-	return OrigPicURL(link)
+	return proxyURL("/pic/orig/", link)
 }
 
 func MediaVidURL(link string, direct bool) string {

@@ -13,6 +13,7 @@ import (
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/query"
 	"github.com/perennialtech/nitter/internal/types"
+	"github.com/perennialtech/nitter/internal/utils"
 )
 
 func timelineViewClass(q types.Query) string {
@@ -83,7 +84,7 @@ func renderNewer(q types.Query, path, focus, extra string) template.HTML {
 
 // RenderMore renders the "Load more" link.
 func RenderMore(q types.Query, cursor, focus, extra string) template.HTML {
-	return exec("more", "?"+extra+getQuery(q)+"cursor="+encodeURLNoPlus(cursor)+focus)
+	return exec("more", "?"+extra+getQuery(q)+"cursor="+utils.PercentEncode(cursor)+focus)
 }
 
 func renderThread(thread types.Tweets, p *prefs.Prefs, path string, bigThumb bool) template.HTML {

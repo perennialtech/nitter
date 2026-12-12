@@ -306,9 +306,7 @@ func allIn(s string, ok func(byte) bool) bool {
 	return true
 }
 
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
 // isTweetID reports whether s is a valid tweet or note ID.
 func isTweetID(s string) bool {
-	return len(s) >= 1 && len(s) <= 19 && allIn(s, isDigit)
+	return len(s) <= 19 && utils.ValidateNumber(s) != ""
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/perennialtech/nitter/internal/formatters"
 	"github.com/perennialtech/nitter/internal/prefs"
 	"github.com/perennialtech/nitter/internal/types"
+	"github.com/perennialtech/nitter/internal/utils"
 )
 
 func translateParam(path string) string {
@@ -115,7 +116,7 @@ func RenderBirdwatchHistoryContent(history types.BirdwatchHistory) template.HTML
 		d["Notes"] = notes
 	}
 	if history.Bottom != "" {
-		d["More"] = "?cursor=" + encodeURLNoPlus(history.Bottom)
+		d["More"] = "?cursor=" + utils.PercentEncode(history.Bottom)
 	}
 	return exec("birdwatchHistoryContent", d)
 }

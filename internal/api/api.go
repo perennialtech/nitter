@@ -459,16 +459,6 @@ func GraphListMembers(ctx context.Context, list types.List, after string) (types
 	return parser.ParseGraphListMembers(js, after), nil
 }
 
-// GraphFollowers fetches a page of a user's followers.
-func GraphFollowers(ctx context.Context, userID, after string) (types.Result[types.User], error) {
-	return fxConnections(ctx, userID, types.QueryFollowers, 20, after)
-}
-
-// GraphFollowing fetches a page of the users a user follows.
-func GraphFollowing(ctx context.Context, userID, after string) (types.Result[types.User], error) {
-	return fxConnections(ctx, userID, types.QueryFollowing, 20, after)
-}
-
 // TweetByRestID fetches a single post for embeds and thread fallbacks.
 func TweetByRestID(ctx context.Context, id string) (*types.Tweet, error) {
 	if utils.ValidateNumber(id) == "" {

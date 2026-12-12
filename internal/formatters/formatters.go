@@ -30,6 +30,11 @@ const (
 	tco   = "https://t.co"
 )
 
+var xmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
+
+// EscapeXML uses named entities so escaped apostrophes cannot become hashtags.
+func EscapeXML(s string) string { return xmlEscaper.Replace(s) }
+
 var (
 	// The Nim regexes these replace used lookbehind, which RE2 lacks: a host
 	// is rewritten when it follows whitespace, or follows "https://" at the
@@ -438,7 +443,6 @@ func TwitterLink(path string, params url.Values) string {
 	username := params.Get("name")
 	q := query.Init(params, username)
 	if strings.Contains(username, ",") {
-		q.FromUser = strings.Split(username, ",")
 		path = "/search"
 	}
 	if !strings.HasPrefix(path, "/") {

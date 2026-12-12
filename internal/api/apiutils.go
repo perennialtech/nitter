@@ -24,6 +24,7 @@ import (
 	"github.com/perennialtech/nitter/internal/config"
 	"github.com/perennialtech/nitter/internal/flags"
 	"github.com/perennialtech/nitter/internal/types"
+	"github.com/perennialtech/nitter/internal/utils"
 )
 
 const (
@@ -167,11 +168,6 @@ func (r apiReq) target(kind auth.Kind) target {
 	return target{url: full, path: path}
 }
 
-// OAuth uses percent-encoded spaces, unlike form query strings.
-func percentEncode(s string) string {
-	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
-}
-
 // oauthHeader signs a GET of rawURL with HMAC-SHA1, as the Nim oauth 0.11
 // package does: the URL's query is added to the signed parameters as it is,
 // without decoding or re-encoding it.
@@ -187,7 +183,7 @@ func oauthHeader(rawURL, token, tokenSecret string, timestamp int64) string {
 		{"oauth_token", token},
 	}
 	for i, p := range params {
-		params[i] = [2]string{percentEncode(p[0]), percentEncode(p[1])}
+		params[i] = [2]string{utils.PercentEncode(p[0]), utils.PercentEncode(p[1])}
 	}
 
 	base, query, _ := strings.Cut(encoded, "?")
@@ -214,10 +210,10 @@ func oauthHeader(rawURL, token, tokenSecret string, timestamp int64) string {
 		joined[i] = p[0] + "=" + p[1]
 	}
 
-	baseString := "GET&" + percentEncode(base) + "&" + percentEncode(strings.Join(joined, "&"))
-	mac := hmac.New(sha1.New, []byte(percentEncode(consumerSecret)+"&"+percentEncode(tokenSecret)))
+	baseString := "GET&" + utils.PercentEncode(base) + "&" + utils.PercentEncode(strings.Join(joined, "&"))
+	mac := hmac.New(sha1.New, []byte(utils.PercentEncode(consumerSecret)+"&"+utils.PercentEncode(tokenSecret)))
 	mac.Write([]byte(baseString))
-	signature := percentEncode(base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	signature := utils.PercentEncode(base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 
 	h := `OAuth oauth_consumer_key="` + consumerKey + `", oauth_signature_method="HMAC-SHA1", oauth_timestamp="` +
 		ts + `", oauth_nonce="0", oauth_signature="` + signature + `"`

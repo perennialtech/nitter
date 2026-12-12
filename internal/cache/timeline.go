@@ -140,7 +140,7 @@ func fetchMultiUserTimeline(ctx context.Context, q types.Query, names []string,
 			if err != nil {
 				return types.Timeline{}, err
 			}
-			if id == "" || id == "suspended" || seenIDs[id] {
+			if id == "" || seenIDs[id] {
 				continue
 			}
 			seenIDs[id] = true

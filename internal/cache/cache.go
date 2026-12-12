@@ -139,36 +139,24 @@ func cached[T any](ctx context.Context, key string, fetch func() (T, time.Durati
 func userKey(name string) string   { return "p:" + strings.ToLower(name) }
 func userIDKey(name string) string { return "pid:" + strings.ToLower(name) }
 
-// UserID returns the ID for username, or "suspended" if the account is.
+// UserID lets searches hit the compact ID entry without decoding a profile.
+// Misses share the same lookup as profile requests.
 func UserID(ctx context.Context, username string) (string, error) {
-	return cached(ctx, userIDKey(username), func() (string, time.Duration, error) {
-		u, err := api.GraphUser(ctx, username)
-		switch {
-		case err != nil:
-			return "", 0, err
-		case u.Suspended:
-			return "suspended", 0, nil
-		case u.Username != "":
-			store(userKey(u.Username), baseCacheTime, u)
-		}
-		if u.ID == "" {
-			return "", 0, nil
-		}
-		return u.ID, baseCacheTime, nil
-	})
+	var id string
+	if load(userIDKey(username), &id) {
+		return id, nil
+	}
+	u, err := User(ctx, username)
+	if u.Suspended {
+		return "", err
+	}
+	return u.ID, err
 }
 
-// User returns the cached profile for username. On a miss it's fetched if
-// fetch is set, and the zero User is returned otherwise.
-func User(ctx context.Context, username string, fetch bool) (types.User, error) {
-	if !fetch {
-		var u types.User
-		load(userKey(username), &u)
-		return u, nil
-	}
+func User(ctx context.Context, username string) (types.User, error) {
 	return cached(ctx, userKey(username), func() (types.User, time.Duration, error) {
 		u, err := api.GraphUser(ctx, username)
-		if err != nil || u.Username == "" {
+		if err != nil || u.Username == "" || u.Suspended {
 			return u, 0, err
 		}
 		if u.ID != "" {
@@ -260,18 +248,16 @@ func AudioSpace(ctx context.Context, id string) (types.AudioSpace, error) {
 	return s, nil
 }
 
-func AccountInfo(ctx context.Context, username string, fetch bool) (types.AccountInfo, error) {
+func CachedAccountInfo(username string) types.AccountInfo {
 	var info types.AccountInfo
-	if username == "" {
-		return info, nil
-	}
+	load("ai:"+strings.ToLower(username), &info)
+	return info
+}
+
+func AccountInfo(ctx context.Context, username string) (types.AccountInfo, error) {
 	key := "ai:" + strings.ToLower(username)
-	if !fetch {
-		load(key, &info)
-		return info, nil
-	}
 	return cached(ctx, key, func() (types.AccountInfo, time.Duration, error) {
-		u, err := User(ctx, username, true)
+		u, err := User(ctx, username)
 		if err != nil {
 			return types.AccountInfo{}, 0, err
 		}
