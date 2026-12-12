@@ -28,9 +28,9 @@ available under **Preferences → Theme**. Prebuilt images are published to
 When translation is enabled, append `?tr=1` to `/i/communitynotes/rss`
 to use translations already supplied by X.
 
-Search defaults to Users. Enter a handle to jump to its profile, or select
-Tweets to search posts. The Communities tab searches communities and their
-Top and Latest posts using account sessions.
+Enter a handle to open its profile or a phrase to search posts. Use the
+Users tab to search for people. The Communities tab searches communities
+and their Top and Latest posts using account sessions.
 
 ## Resources
 

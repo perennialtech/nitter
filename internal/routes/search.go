@@ -21,6 +21,11 @@ func searchUsername(s string) bool {
 	return len(s) > 0 && len(s) <= 15 && allIn(s, isUsernameChar)
 }
 
+func multipleHandles(q string) bool {
+	handles := strings.Split(q, ",")
+	return len(handles) > 1 && !slices.ContainsFunc(handles, func(h string) bool { return !searchUsername(h) })
+}
+
 func (s *Server) searchRoutes() {
 	s.get("/search/?", func(c *ctx) error {
 		q := c.param("q")
@@ -37,24 +42,28 @@ func (s *Server) searchRoutes() {
 		}
 
 		sq := query.Init(c.query, "")
-		// x.com URL compat: f=user and f=list map to our kind names
 		switch c.param("f") {
 		case "":
-			advanced := len(sq.Filters) != 0 || len(sq.Excludes) != 0 ||
-				sq.Since != "" || sq.Until != "" || sq.MinLikes != "" || strings.ContainsAny(q, "#:")
-			if !advanced {
+			// Leave phrases and unmatched names on post search, which can
+			// fall back to community posts when FxTwitter is unavailable.
+			if len(sq.Filters) != 0 || len(sq.Excludes) != 0 || sq.Since != "" ||
+				sq.Until != "" || sq.MinLikes != "" || c.cursor() != "" {
+				break
+			}
+			if q == "" {
 				sq.Kind = types.QueryUsers
-				if c.cursor() == "" {
-					handle, mentioned := strings.CutPrefix(strings.TrimSpace(q), "@")
-					if searchUsername(handle) {
-						if mentioned {
-							return c.redirect("/" + handle)
-						}
-						if id, err := cache.UserID(ctx, handle); err == nil && id != "" && id != "suspended" {
-							return c.redirect("/" + handle)
-						}
-					}
+				break
+			}
+			handle, mentioned := strings.CutPrefix(strings.TrimSpace(q), "@")
+			if searchUsername(handle) {
+				if mentioned {
+					return c.redirect("/" + handle)
 				}
+				if id, err := cache.UserID(ctx, handle); err == nil && id != "" && id != "suspended" {
+					return c.redirect("/" + handle)
+				}
+			} else if multipleHandles(q) {
+				return c.redirect("/" + q)
 			}
 		case "user":
 			sq.Kind = types.QueryUsers
@@ -73,14 +82,12 @@ func (s *Server) searchRoutes() {
 			}
 			return c.communitySearch(sq, title)
 		case types.QueryUsers:
-			if handles := strings.Split(q, ","); len(handles) > 1 {
-				if !slices.ContainsFunc(handles, func(handle string) bool { return !searchUsername(handle) }) {
-					return c.redirect("/" + q)
-				}
+			if multipleHandles(q) {
+				return c.redirect("/" + q)
 			}
 			users, err := api.GraphUserSearch(ctx, sq, c.cursor())
-			if errors.Is(err, types.ErrInternal) {
-				users, err = types.Result[types.User]{Beginning: true, Query: sq}, nil
+			if errors.Is(err, types.ErrUnavailable) {
+				return c.fail(http.StatusServiceUnavailable, "People search is unavailable. Try an exact handle or search posts.")
 			}
 			if err != nil {
 				return err
