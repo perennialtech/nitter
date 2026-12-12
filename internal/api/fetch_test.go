@@ -135,6 +135,9 @@ func TestFetchFailures(t *testing.T) {
 		{"429 text", 429, "429 Too Many Requests", 0, types.ErrRateLimited, 1},
 		{"timeout", 200, "{}", 400 * time.Millisecond, types.ErrRateLimited, 1},
 		{"not JSON", 200, "hello", 0, nil, 1},
+		{"truncated JSON", 200, `{"data":`, 0, types.ErrRateLimited, 1},
+		{"malformed errors", 200, `{"errors":[{"code":89}]`, 0, types.ErrRateLimited, 1},
+		{"suspended with whitespace", 403, ` {"errors":[{"code":64}]}`, 0, types.ErrUnavailable, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -165,7 +168,7 @@ func TestExpiredTokenInvalidatesSession(t *testing.T) {
 		w.Write([]byte(`{"errors":[{"code":89,"message":"Invalid or expired token."}]}`))
 	})
 	before := sessionTotal(t)
-	if _, err := fetchRaw(context.Background(), testReq); !errors.Is(err, types.ErrRateLimited) {
+	if _, err := fetch(t.Context(), gqlReq(graphListMembers, obj{{"listId", "1"}})); !errors.Is(err, types.ErrRateLimited) {
 		t.Fatalf("got %v", err)
 	}
 	if after := sessionTotal(t); after != before-1 {
@@ -567,7 +570,7 @@ func TestCouldntAuthInvalidatesSession(t *testing.T) {
 		w.Write([]byte(`{"errors":[{"code":32,"message":"Could not authenticate you."}]}`))
 	})
 	before := sessionTotal(t)
-	if _, err := fetchRaw(context.Background(), testReq); !errors.Is(err, types.ErrRateLimited) {
+	if _, err := fetch(t.Context(), gqlReq(graphListMembers, obj{{"listId", "1"}})); !errors.Is(err, types.ErrRateLimited) {
 		t.Fatalf("got %v, want ErrRateLimited", err)
 	}
 	if after := sessionTotal(t); after != before-1 {

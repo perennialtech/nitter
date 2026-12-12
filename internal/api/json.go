@@ -50,14 +50,7 @@ func (o obj) String() string {
 // The getters below follow packedjson's: a value of the wrong kind reads as
 // the zero value instead of being converted.
 
-func notNull(js gjson.Result) bool { return js.Exists() && js.Type != gjson.Null }
-
-func getStr(js gjson.Result) string {
-	if js.Type == gjson.String {
-		return js.Str
-	}
-	return ""
-}
+func notNull(js gjson.Result) bool { return js.Type != gjson.Null }
 
 func getStrOr(js gjson.Result, def string) string {
 	if js.Type == gjson.String {
@@ -66,25 +59,13 @@ func getStrOr(js gjson.Result, def string) string {
 	return def
 }
 
-func getInt(js gjson.Result) int {
-	if js.Type == gjson.Number {
-		return int(js.Int())
-	}
-	return 0
-}
+func getInt(js gjson.Result) int { return getIntOr(js, 0) }
 
 func getIntOr(js gjson.Result, def int) int {
 	if js.Type == gjson.Number {
 		return int(js.Int())
 	}
 	return def
-}
-
-func getFloat(js gjson.Result) float64 {
-	if js.Type == gjson.Number {
-		return js.Num
-	}
-	return 0
 }
 
 func getBool(js gjson.Result) bool { return js.Type == gjson.True }

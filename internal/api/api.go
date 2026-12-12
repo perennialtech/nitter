@@ -152,8 +152,8 @@ func AboutAccount(ctx context.Context, u types.User) (types.AccountInfo, error) 
 		return info, err
 	}
 	a := js.Get("about_account")
-	info.BasedIn = getStr(a.Get("based_in"))
-	info.Source = getStr(a.Get("source"))
+	info.BasedIn = a.Get("based_in").Str
+	info.Source = a.Get("source").Str
 	info.UsernameChanges = getInt(a.Get("username_changes.count"))
 	info.LastUsernameChange = parser.GetTime(a.Get("username_changes.last_changed_at"))
 	return info, nil
@@ -184,10 +184,10 @@ func fetchBroadcastPlaylist(ctx context.Context, mediaKey string) (string, error
 		return "", err
 	}
 	bc := js.Get("broadcasts").Map()[mediaKey]
-	if playlist := getStr(bc.Get("playlist_url")); playlist != "" {
+	if playlist := bc.Get("playlist_url").Str; playlist != "" {
 		return playlist, nil
 	}
-	return getStr(bc.Get("hls_url")), nil
+	return bc.Get("hls_url").Str, nil
 }
 
 // BroadcastStream fetches the playback URL of a broadcast or space's media
@@ -207,7 +207,7 @@ func BroadcastStream(ctx context.Context, mediaKey string) (string, error) {
 			"source.hlsUrl",
 			"source.playbackUrl",
 		} {
-			if stream := getStr(js.Get(path)); stream != "" {
+			if stream := js.Get(path).Str; stream != "" {
 				return stream, nil
 			}
 		}
@@ -306,7 +306,7 @@ func parseProfileTimeline(js gjson.Result, after string) (types.Profile, error) 
 		user = js.Get("data.user_result.result")
 	}
 	protected := getBool(user.Get("privacy.protected")) || getBool(user.Get("legacy.protected")) ||
-		getStr(user.Get("reason")) == "Protected" || getStr(user.Get("unavailable_reason")) == "Protected"
+		user.Get("reason").Str == "Protected" || user.Get("unavailable_reason").Str == "Protected"
 
 	errs := items(js.Get("errors"))
 	if js.IsArray() {
@@ -462,7 +462,7 @@ func GraphListMembers(ctx context.Context, list types.List, after string) (types
 		{"withReactionsPerspective", false},
 		{"cursor", after},
 	}
-	js, err := fetchRawJSON(ctx, gqlReq(graphListMembers, vars))
+	js, err := fetch(ctx, gqlReq(graphListMembers, vars))
 	if err != nil {
 		return types.Result[types.User]{}, err
 	}

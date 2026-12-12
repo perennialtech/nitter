@@ -34,12 +34,15 @@ const (
 	translationRetrySeconds = 60
 
 	guestActivateURL       = "https://api.x.com/1.1/guest/activate.json"
-	grokTranslationURL     = "https://api.x.com/2/grok/translation.json"
+	grokEndpoint           = "2/grok/translation.json"
+	grokTranslationURL     = "https://api.x.com/" + grokEndpoint
 	grokTranslationTimeout = 45 * time.Second
 
 	userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 	secChUa   = `"Google Chrome";v="142", "Chromium";v="142", "Not A(Brand";v="24"`
 )
+
+var invalidSessionCodes = []types.ErrorCode{types.ErrExpiredToken, types.ErrBadToken, types.ErrLocked, types.ErrCouldntAuth}
 
 var errorsToSkip = []types.ErrorCode{
 	types.ErrNull, types.ErrDoesntExist, types.ErrTweetNotFound,
@@ -164,10 +167,6 @@ func (r apiReq) target(kind auth.Kind) target {
 	return target{url: full, path: path}
 }
 
-func isRestV2(path string) bool {
-	return strings.Contains(path, "/2/timeline/")
-}
-
 // OAuth uses percent-encoded spaces, unlike form query strings.
 func percentEncode(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
@@ -228,6 +227,17 @@ func oauthHeader(rawURL, token, tokenSecret string, timestamp int64) string {
 	return h + `, oauth_version="1.0"`
 }
 
+func sessionHeaders() http.Header {
+	h := http.Header{}
+	h.Set("accept", "*/*")
+	h.Set("accept-language", "en-US,en;q=0.9")
+	h.Set("origin", "https://x.com")
+	h.Set("user-agent", userAgent)
+	h.Set("x-twitter-active-user", "yes")
+	h.Set("x-twitter-client-language", "en")
+	return h
+}
+
 func setBrowserHeaders(h http.Header) {
 	h.Set("referer", "https://x.com/")
 	h.Set("sec-ch-ua", secChUa)
@@ -239,50 +249,39 @@ func setBrowserHeaders(h http.Header) {
 }
 
 func genHeaders(ctx context.Context, s *auth.Session, t target, skipTid bool) (http.Header, error) {
-	h := http.Header{}
-	h.Set("accept", "*/*")
+	h := sessionHeaders()
 	h.Set("accept-encoding", "gzip")
-	h.Set("accept-language", "en-US,en;q=0.9")
 	h.Set("content-type", "application/json")
-	h.Set("origin", "https://x.com")
-	h.Set("user-agent", userAgent)
-	h.Set("x-twitter-active-user", "yes")
-	h.Set("x-twitter-client-language", "en")
 	h.Set("priority", "u=1, i")
 
-	switch s.Kind {
-	case auth.OAuth:
+	if s.Kind == auth.OAuth {
 		timestamp := time.Now().Add(500 * time.Millisecond).Unix()
 		h.Set("authorization", oauthHeader(t.url, s.OAuthToken, s.OAuthSecret, timestamp))
-	case auth.Guest:
-		h.Set("x-guest-token", s.GuestToken)
-		setBrowserHeaders(h)
-		h.Set("authorization", guestAuthorization)
-		if !(disableTid || skipTid || strings.Contains(t.path, "/1.1/") || isRestV2(t.path)) {
-			tid, err := genTid(ctx, t.path)
-			if err != nil {
-				return nil, err
-			}
-			h.Set("x-client-transaction-id", tid)
+		return h, nil
+	}
+
+	setBrowserHeaders(h)
+	v2 := strings.Contains(t.path, "/2/timeline/")
+	useTid := !disableTid && !skipTid && !v2 && !strings.Contains(t.path, "/1.1/")
+	if useTid {
+		tid, err := genTid(ctx, t.path)
+		if err != nil {
+			return nil, err
 		}
+		h.Set("x-client-transaction-id", tid)
+	}
+	if s.Kind == auth.Guest {
+		h.Set("x-guest-token", s.GuestToken)
+		h.Set("authorization", guestAuthorization)
 		auth.RegisterGuestRequest(s)
-	case auth.Cookie:
+	} else {
 		h.Set("x-twitter-auth-type", "OAuth2Session")
 		h.Set("x-csrf-token", s.Ct0)
 		h.Set("cookie", "auth_token="+s.AuthToken+"; ct0="+s.Ct0)
-		setBrowserHeaders(h)
-		switch {
-		case isRestV2(t.path):
+		if useTid || v2 {
 			h.Set("authorization", bearerToken)
-		case disableTid || skipTid || strings.Contains(t.path, "/1.1/"):
+		} else {
 			h.Set("authorization", bearerToken2)
-		default:
-			h.Set("authorization", bearerToken)
-			tid, err := genTid(ctx, t.path)
-			if err != nil {
-				return nil, err
-			}
-			h.Set("x-client-transaction-id", tid)
 		}
 	}
 	return h, nil
@@ -290,16 +289,10 @@ func genHeaders(ctx context.Context, s *auth.Session, t target, skipTid bool) (h
 
 // activateGuestToken activates a guest token, to be added to the guest pool.
 func activateGuestToken(ctx context.Context) (*auth.Session, error) {
-	h := http.Header{}
+	h := sessionHeaders()
+	setBrowserHeaders(h)
 	h.Set("authorization", guestAuthorization)
 	h.Set("content-type", "application/x-www-form-urlencoded")
-	h.Set("accept", "*/*")
-	h.Set("accept-language", "en-US,en;q=0.9")
-	h.Set("origin", "https://x.com")
-	h.Set("user-agent", userAgent)
-	setBrowserHeaders(h)
-	h.Set("x-twitter-active-user", "yes")
-	h.Set("x-twitter-client-language", "en")
 
 	resp, err := doRequest(ctx, http.MethodPost, guestActivateURL, h, "", apiTimeout)
 	if err != nil {
@@ -317,7 +310,7 @@ func activateGuestToken(ctx context.Context) (*auth.Session, error) {
 		log.Printf("[sessions] guest activation returned no token")
 		return nil, types.ErrRateLimited
 	}
-	if getStr(token) == "" {
+	if token.Str == "" {
 		log.Printf("[sessions] guest activation returned an empty token")
 		return nil, types.ErrRateLimited
 	}
@@ -355,12 +348,8 @@ func getAndValidateSession(ctx context.Context, req auth.Req) (*auth.Session, er
 	return nil, types.ErrRateLimited
 }
 
-func hasHeader(h http.Header, key string) bool {
-	return len(h.Values(key)) > 0
-}
-
 func recordRateLimit(s *auth.Session, req auth.Req, h http.Header) error {
-	if cache := h.Get(npCache); cache == "HIT" || cache == "STALE" || !hasHeader(h, rlRemaining) {
+	if cache := h.Get(npCache); cache == "HIT" || cache == "STALE" || len(h.Values(rlRemaining)) == 0 {
 		return nil
 	}
 	remaining, err := strconv.Atoi(h.Get(rlRemaining))
@@ -407,19 +396,7 @@ func recordTranslationRateLimit(s *auth.Session, req auth.Req, status int, h htt
 // with types.ErrRateLimited, so the request is retried with another.
 var errInvalidSession = errors.New("invalid session")
 
-// errorCodes returns the codes in an {"errors": [...]} response.
-func errorCodes(body string) ([]types.ErrorCode, error) {
-	if !gjson.Valid(body) {
-		return nil, errors.New("invalid errors JSON")
-	}
-	var codes []types.ErrorCode
-	for _, e := range items(gjson.Get(body, "errors")) {
-		codes = append(codes, types.ErrorCode(e.Get("code").Int()))
-	}
-	return codes, nil
-}
-
-func containsAny(codes []types.ErrorCode, set ...types.ErrorCode) bool {
+func containsAny(codes, set []types.ErrorCode) bool {
 	for _, c := range codes {
 		if slices.Contains(set, c) {
 			return true
@@ -436,27 +413,21 @@ func isDialError(err error) bool {
 	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect") && !errors.Is(err, errTimeout)
 }
 
-// get sends a GET, retrying once on a 503, which upstream treats as a bad
-// client connection.
-func get(ctx context.Context, url string, h http.Header) (*response, error) {
-	var resp *response
-	var err error
+// Upstream treats a 503 as a bad connection. Retry it once on the same session.
+func sessionRequest(ctx context.Context, method, url string, h http.Header, body string, timeout time.Duration) (*response, error) {
 	for range 2 {
-		resp, err = doRequest(ctx, http.MethodGet, url, h, "", apiTimeout)
-		if err == nil && resp.status == http.StatusServiceUnavailable {
-			err = fmt.Errorf("%w: 503 from %s", types.ErrBadClient, url)
-			continue
+		resp, err := doRequest(ctx, method, url, h, body, timeout)
+		if err != nil || resp.status != http.StatusServiceUnavailable {
+			return resp, err
 		}
-		break
 	}
-	return resp, err
+	return nil, fmt.Errorf("%w: 503 from %s", types.ErrBadClient, url)
 }
 
-// fetchOnce makes one request for req with s, which it releases, and
-// passes the body to process. Failures that another session might not hit
-// are returned as types.ErrRateLimited.
+// fetchOnce owns the session until it has checked the response. A retry
+// can then acquire a different session.
 func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
-	process func(body string) (string, error)) (body string, err error) {
+	validate func(gjson.Result) error) (js gjson.Result, err error) {
 	t := req.target(s.Kind)
 	defer func() {
 		switch {
@@ -477,103 +448,124 @@ func fetchOnce(ctx context.Context, req apiReq, s *auth.Session,
 
 	h, err := genHeaders(ctx, s, t, false)
 	if err != nil {
-		return "", err
+		return gjson.Result{}, err
 	}
 	target := t.url
 	if apiProxy != "" && !strings.Contains(t.path, "/1.1/") {
 		target = strings.ReplaceAll(target, "https://", apiProxy)
 	}
-	resp, err := get(ctx, target, h)
+	resp, err := sessionRequest(ctx, http.MethodGet, target, h, "", apiTimeout)
 	if err != nil {
-		return "", err
+		return gjson.Result{}, err
 	}
-	body = resp.body
+	body := resp.body
 	if resp.status == http.StatusNotFound && body == "" {
 		log.Printf("[sessions] transient 404 (empty body), retrying: %s, session: %s", t.path, s)
-		return "", types.ErrRateLimited
+		return gjson.Result{}, types.ErrRateLimited
 	}
 
 	if err := recordRateLimit(s, req.Req, resp.header); err != nil {
-		return "", fmt.Errorf("rate limit headers: %w", err)
+		return gjson.Result{}, fmt.Errorf("rate limit headers: %w", err)
 	}
 
-	if resp.status == http.StatusForbidden || strings.HasPrefix(body, "[") {
-		js := gjson.Parse(body)
-		if js.IsObject() {
-			js = js.Get("errors")
+	switch {
+	case isCloudflareHTML(body):
+		log.Printf("[cloudflare] %d (%s), API: %s, session: %s", resp.status, cfTitle(body), t.path, s)
+		return js, types.ErrRateLimited
+	case strings.HasPrefix(body, "429 Too Many Requests"):
+		log.Printf("[sessions] 429 error, API: %s, session: %s", t.path, s)
+		return js, types.ErrRateLimited
+	case strings.HasPrefix(body, "{"), strings.HasPrefix(body, "["):
+		js = gjson.Parse(body)
+	default:
+		log.Printf("non-JSON response: %s --- API: %s", body, req.Endpoint)
+	}
+
+	// List members can be read from partial data. An errors object
+	// must always be valid before it can change the session pool.
+	errorObject := strings.HasPrefix(body, `{"errors`)
+	strict := req.Endpoint != graphListMembers
+	if (errorObject || strict && js.Exists()) && !gjson.Valid(body) {
+		return js, errors.New("invalid JSON response")
+	}
+	if errorObject || js.IsArray() || resp.status == http.StatusForbidden {
+		errs := js
+		if !errs.Exists() {
+			// A 403 may have leading whitespace before the JSON.
+			errs = gjson.Parse(body)
 		}
-		for _, e := range items(js) {
-			if types.ErrorCode(e.Get("code").Int()) == types.ErrSessionSuspended {
+		if errs.IsObject() {
+			errs = errs.Get("errors")
+		}
+		var codes []types.ErrorCode
+		for _, e := range items(errs) {
+			code := types.ErrorCode(e.Get("code").Int())
+			if code == types.ErrSessionSuspended {
 				log.Printf("[sessions] X denied %s (code 64)", req.apiName())
-				return "", types.ErrUnavailable
+				return js, types.ErrUnavailable
 			}
+			codes = append(codes, code)
 		}
-	}
-	if body != "" {
 		switch {
-		case isCloudflareHTML(body):
-			log.Printf("[cloudflare] %d (%s), API: %s, session: %s", resp.status, cfTitle(body), t.path, s)
-			return "", types.ErrRateLimited
-		case strings.HasPrefix(body, `{"errors`):
-			codes, err := errorCodes(body)
-			if err != nil {
-				return "", err
+		case errorObject && !containsAny(codes, errorsToSkip):
+			log.Printf("Fetch error, API: %s, errors: %v, session: %s", t.path, codes, s)
+			if containsAny(codes, invalidSessionCodes) {
+				return js, errInvalidSession
 			}
-			if containsAny(codes, types.ErrSessionSuspended) {
-				return "", types.ErrUnavailable
-			}
-			if !containsAny(codes, errorsToSkip...) {
-				log.Printf("Fetch error, API: %s, errors: %v, session: %s", t.path, codes, s)
-				switch {
-				case containsAny(codes, types.ErrExpiredToken, types.ErrBadToken, types.ErrLocked, types.ErrCouldntAuth):
-					return "", errInvalidSession
-				case containsAny(codes, types.ErrRateLimitedCode):
-					// rate limit hit, resets after 24 hours
-					auth.SetLimited(s, req.Req)
-					if s.Kind == auth.Guest {
-						return "", errInvalidSession
-					}
-					return "", types.ErrRateLimited
+			if slices.Contains(codes, types.ErrRateLimitedCode) {
+				auth.SetLimited(s, req.Req)
+				if s.Kind == auth.Guest {
+					return js, errInvalidSession
 				}
+				return js, types.ErrRateLimited
 			}
-		case strings.HasPrefix(body, "429 Too Many Requests"):
-			log.Printf("[sessions] 429 error, API: %s, session: %s", t.path, s)
-			return "", types.ErrRateLimited
+		case strict && js.IsArray():
+			// Bare arrays use only the first error for invalidation.
+			code := types.ErrorCode(getInt(js.Get("0.code")))
+			if !slices.Contains(errorsToSkip, code) {
+				log.Printf("Fetch error, API: %s, error: %d", req.Endpoint, code)
+			}
+			if slices.Contains(invalidSessionCodes, code) {
+				return js, errInvalidSession
+			}
 		}
 	}
-
-	if body, err = process(body); err != nil {
-		return "", err
+	if validate != nil {
+		if err := validate(js); err != nil {
+			return js, err
+		}
 	}
-
 	if resp.status == http.StatusBadRequest {
 		log.Printf("ERROR 400, %s: %s, session: %s", t.path, body, s)
-		return "", fmt.Errorf("%w: %s", types.ErrInternal, t.url)
+		return gjson.Result{}, fmt.Errorf("%w: %s", types.ErrInternal, t.url)
 	}
-	return body, nil
+	return js, nil
 }
 
-// retry makes up to maxRetries attempts at req, each with a session from
-// the pool, while they fail with types.ErrRateLimited.
-func retry(ctx context.Context, req apiReq, process func(body string) (string, error)) (string, error) {
+func fetch(ctx context.Context, req apiReq) (gjson.Result, error) {
+	return fetchValidated(ctx, req, nil)
+}
+
+// A validator can request a retry when upstream returns incomplete data.
+func fetchValidated(ctx context.Context, req apiReq, validate func(gjson.Result) error) (gjson.Result, error) {
 	name := req.apiName()
 	for i := range maxRetries {
 		s, err := getAndValidateSession(ctx, req.Req)
-		var body string
 		if err == nil {
-			body, err = fetchOnce(ctx, req, s, process)
+			var js gjson.Result
+			js, err = fetchOnce(ctx, req, s, validate)
 			if err == nil {
 				recordCall("sessions", name, "ok")
-				return body, nil
+				return js, nil
 			}
 		}
 		if errors.Is(err, types.ErrNoSessions) {
 			recordCall("sessions", name, "limited")
-			return "", err
+			return gjson.Result{}, err
 		}
 		if !errors.Is(err, types.ErrRateLimited) {
 			recordCall("sessions", name, "error")
-			return "", err
+			return gjson.Result{}, err
 		}
 
 		if s == nil {
@@ -586,85 +578,12 @@ func retry(ctx context.Context, req apiReq, process func(body string) (string, e
 			select {
 			case <-time.After(retryDelay):
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return gjson.Result{}, ctx.Err()
 			}
 		}
 	}
 	recordCall("sessions", name, "limited")
-	return "", types.ErrRateLimited
-}
-
-// getError reads the code of the first error when the response is an
-// array of errors.
-func getError(js gjson.Result) types.ErrorCode {
-	arr := items(js)
-	if len(arr) == 0 {
-		return types.ErrNull
-	}
-	return types.ErrorCode(getInt(arr[0].Get("code")))
-}
-
-func isJSONStart(body string) bool {
-	return strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[")
-}
-
-// fetch requests req and parses the response. A response that isn't JSON
-// parses as null.
-func fetch(ctx context.Context, req apiReq) (gjson.Result, error) {
-	return fetchValidated(ctx, req, nil)
-}
-
-// fetchValidated checks the response before marking an attempt successful.
-// A validator can return types.ErrRateLimited to retry a valid JSON response
-// that upstream did not populate.
-func fetchValidated(ctx context.Context, req apiReq, validate func(gjson.Result) error) (gjson.Result, error) {
-	body, err := retry(ctx, req, func(body string) (string, error) {
-		if !isJSONStart(body) {
-			log.Printf("non-JSON response: %s --- API: %s", body, req.Endpoint)
-			if validate != nil {
-				return "", validate(gjson.Result{})
-			}
-			return "", nil
-		}
-		if !gjson.Valid(body) {
-			return "", errors.New("invalid JSON response")
-		}
-		js := gjson.Parse(body)
-		if code := getError(js); !slices.Contains(errorsToSkip, code) {
-			log.Printf("Fetch error, API: %s, error: %d", req.Endpoint, code)
-			if slices.Contains([]types.ErrorCode{types.ErrExpiredToken, types.ErrBadToken, types.ErrLocked, types.ErrCouldntAuth}, code) {
-				return "", errInvalidSession
-			}
-		}
-		if validate != nil {
-			return body, validate(js)
-		}
-		return body, nil
-	})
-	if err != nil {
-		return gjson.Result{}, err
-	}
-	return gjson.Parse(body), nil
-}
-
-// fetchRaw requests req and returns the body, or "" if it isn't JSON.
-func fetchRaw(ctx context.Context, req apiReq) (string, error) {
-	return retry(ctx, req, func(body string) (string, error) {
-		if !isJSONStart(body) {
-			log.Printf("non-JSON response: %s --- API: %s", body, req.Endpoint)
-			return "", nil
-		}
-		return body, nil
-	})
-}
-
-// fetchRawJSON is fetchRaw for callers that parse the result.
-func fetchRawJSON(ctx context.Context, req apiReq) (gjson.Result, error) {
-	body, err := fetchRaw(ctx, req)
-	if err != nil {
-		return gjson.Result{}, err
-	}
-	return gjson.Parse(body), nil
+	return gjson.Result{}, types.ErrRateLimited
 }
 
 // PostGrokTranslation asks Grok to translate the post or community note id
@@ -674,15 +593,14 @@ func PostGrokTranslation(ctx context.Context, id, dstLang, contentType string) (
 	if flags.GuestAuth {
 		return "", fmt.Errorf("%w: translation requires cookie sessions", types.ErrInternal)
 	}
-	const endpoint = "2/grok/translation.json"
-	req := auth.Req{Endpoint: endpoint}
+	req := auth.Req{Endpoint: grokEndpoint}
 	s, err := auth.GetCookieSession(req)
 	if err != nil {
 		return "", err
 	}
 	defer auth.Release(s)
 
-	h, err := genHeaders(ctx, s, target{url: grokTranslationURL, path: "/2/grok/translation.json"}, true)
+	h, err := genHeaders(ctx, s, target{url: grokTranslationURL, path: "/" + grokEndpoint}, true)
 	if err != nil {
 		return "", err
 	}
@@ -690,15 +608,7 @@ func PostGrokTranslation(ctx context.Context, id, dstLang, contentType string) (
 	h.Set("content-type", "text/plain;charset=UTF-8")
 	body := obj{{"content_type", contentType}, {"id", id}, {"dst_lang", dstLang}}.String()
 
-	var resp *response
-	for range 2 {
-		resp, err = doRequest(ctx, http.MethodPost, grokTranslationURL, h, body, grokTranslationTimeout)
-		if err == nil && resp.status == http.StatusServiceUnavailable {
-			err = fmt.Errorf("%w: 503 from %s", types.ErrBadClient, grokTranslationURL)
-			continue
-		}
-		break
-	}
+	resp, err := sessionRequest(ctx, http.MethodPost, grokTranslationURL, h, body, grokTranslationTimeout)
 	if err != nil {
 		return "", err
 	}

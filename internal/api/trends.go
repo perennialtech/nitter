@@ -50,7 +50,7 @@ func fetchTrendsUncached(ctx context.Context, woeid int) []types.Trend {
 		if err == nil {
 			var trends []types.Trend
 			for _, entry := range items(js.Get("trends")) {
-				if name := getStr(entry.Get("name")); name != "" {
+				if name := entry.Get("name").Str; name != "" {
 					trends = append(trends, types.Trend{Name: name, SearchQuery: name, TweetVolume: -1})
 				}
 			}
@@ -100,7 +100,7 @@ func fetchTrendsUncached(ctx context.Context, woeid int) []types.Trend {
 			return nil
 		}
 		// cached for trendsCacheTTL; don't pin the response body
-		name := strings.Clone(getStr(nameJs))
+		name := strings.Clone(nameJs.Str)
 		searchQuery := name
 		// take the already decoded query string
 		if q := t.Get("query"); q.Type == gjson.String {

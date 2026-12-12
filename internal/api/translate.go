@@ -58,15 +58,15 @@ func parseGrokTranslation(body string) grokTranslation {
 			continue
 		}
 		res := gjson.Get(l, "result")
-		g.text += getStr(res.Get("text"))
+		g.text += res.Get("text").Str
 		if g.lang == "" {
-			g.lang = getStr(res.Get("source_language"))
+			g.lang = res.Get("source_language").Str
 		}
 		for _, e := range items(res.Get("rich_text_entities")) {
 			r := e.Get("ref")
 			g.links = append(g.links, parser.GrokLink{
-				URL:      getStr(r.Get("url")),
-				Expanded: getStrOr(r.Get("expandedUrl"), getStr(r.Get("expanded_url"))),
+				URL:      r.Get("url").Str,
+				Expanded: getStrOr(r.Get("expandedUrl"), r.Get("expanded_url").Str),
 			})
 		}
 	}
