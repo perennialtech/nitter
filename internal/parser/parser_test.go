@@ -214,14 +214,17 @@ func TestParseGraphTimelinePinned(t *testing.T) {
 		{"__typename":"TimelinePinEntry","entry":` + tweetEntry("9") + `},
 		{"__typename":"TimelineAddEntries","entries":[` + tweetEntry("3") + `,
 		  {"entryId":"cursor-bottom-1","content":{"value":"NEXT"}}]}]}}}}}}`)
-	p := ParseGraphTimeline(js, "")
+	p, ok := ParseGraphTimeline(js, "")
+	if !ok {
+		t.Fatal("missing timeline instructions")
+	}
 	if p.Pinned == nil || p.Pinned.ID != 9 || !p.Pinned.Pinned {
 		t.Errorf("pinned = %+v", p.Pinned)
 	}
 	if len(p.Tweets.Content) != 1 || p.Tweets.Content[0][0].ID != 3 || p.Tweets.Bottom != "NEXT" {
 		t.Errorf("tweets = %+v", p.Tweets)
 	}
-	if p := ParseGraphTimeline(js, "c"); p.Pinned != nil || p.Tweets.Beginning {
+	if p, ok := ParseGraphTimeline(js, "c"); !ok || p.Pinned != nil || p.Tweets.Beginning {
 		t.Errorf("paged = %+v", p)
 	}
 

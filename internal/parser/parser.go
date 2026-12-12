@@ -5,6 +5,7 @@ package parser
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,7 @@ import (
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
-// newTweet is Nim's Tweet(): the zero tweet, whose user has Nim's default
-// verified type.
+// Missing authors use the explicit unverified value.
 func newTweet() *types.Tweet {
 	return &types.Tweet{User: emptyUser()}
 }
@@ -30,8 +30,8 @@ func parseVerifiedType(s string, current types.VerifiedType) types.VerifiedType 
 }
 
 func parseCommunityNote(js gjson.Result) string {
-	subtitle := get(js, "subtitle")
-	return expandBirdwatchEntities(str(get(subtitle, "text")), get(subtitle, "entities"))
+	subtitle := js.Get("subtitle")
+	return expandBirdwatchEntities(subtitle.Get("text").Str, subtitle.Get("entities"))
 }
 
 type noteTrans struct {
@@ -41,21 +41,21 @@ type noteTrans struct {
 
 func parseNoteTrans(note gjson.Result) noteTrans {
 	var result noteTrans
-	result.flagged = getBool(get(note, "is_community_note_translatable"))
-	trans := get(note, "grok_translated_community_note_with_availability")
+	result.flagged = getBool(note.Get("is_community_note_translatable"))
+	trans := note.Get("grok_translated_community_note_with_availability")
 	if notNull(trans) {
-		if !boolOr(get(trans, "is_available"), true) {
+		if !boolOr(trans.Get("is_available"), true) {
 			return result
 		}
 		result.translatable = true
-		data := get(trans, "data")
-		if boolOr(get(data, "translation_available"), true) {
-			if text := str(get(data, "translation")); text != "" {
-				result.text = expandNoteTranslation(text, get(data, "rich_text_entities"))
-				result.lang = str(get(data, "source_language"))
+		data := trans.Get("data")
+		if boolOr(data.Get("translation_available"), true) {
+			if text := data.Get("translation").Str; text != "" {
+				result.text = expandNoteTranslation(text, data.Get("rich_text_entities"))
+				result.lang = data.Get("source_language").Str
 			}
 		}
-	} else if getBool(get(note, "is_community_note_translatable")) {
+	} else if getBool(note.Get("is_community_note_translatable")) {
 		result.translatable = true
 	}
 	return result
@@ -63,7 +63,7 @@ func parseNoteTrans(note gjson.Result) noteTrans {
 
 func parseNoteTranslation(note gjson.Result, tweet *types.Tweet) {
 	trans := parseNoteTrans(note)
-	tweet.NoteID = str(get(note, "rest_id"))
+	tweet.NoteID = note.Get("rest_id").Str
 	tweet.NoteTranslatable = trans.translatable
 	tweet.NoteIsTranslatable = trans.flagged
 	tweet.NoteTranslation = trans.text
@@ -75,32 +75,32 @@ func parseUser(js gjson.Result, id string) types.User {
 		return emptyUser()
 	}
 	if id == "" {
-		id = str(get(js, "id_str"))
+		id = js.Get("id_str").Str
 	}
 	result := types.User{
 		ID:           id,
-		Username:     str(get(js, "screen_name")),
-		Fullname:     str(get(js, "name")),
-		Location:     str(get(js, "location")),
-		Bio:          str(get(js, "description")),
-		UserPic:      strings.ReplaceAll(getImageStr(get(js, "profile_image_url_https")), "_normal", ""),
+		Username:     js.Get("screen_name").Str,
+		Fullname:     js.Get("name").Str,
+		Location:     js.Get("location").Str,
+		Bio:          js.Get("description").Str,
+		UserPic:      strings.ReplaceAll(getImageStr(js.Get("profile_image_url_https")), "_normal", ""),
 		Banner:       getBanner(js),
-		Following:    getInt(get(js, "friends_count")),
-		Followers:    getInt(get(js, "followers_count")),
-		Tweets:       getInt(get(js, "statuses_count")),
-		Likes:        getInt(get(js, "favourites_count")),
-		Media:        getInt(get(js, "media_count")),
-		Protected:    boolOr(get(js, "protected"), getBool(get(js, "privacy.protected"))),
-		JoinDate:     GetTime(get(js, "created_at")),
+		Following:    getInt(js.Get("friends_count")),
+		Followers:    getInt(js.Get("followers_count")),
+		Tweets:       getInt(js.Get("statuses_count")),
+		Likes:        getInt(js.Get("favourites_count")),
+		Media:        getInt(js.Get("media_count")),
+		Protected:    boolOr(js.Get("protected"), getBool(js.Get("privacy.protected"))),
+		JoinDate:     GetTime(js.Get("created_at")),
 		VerifiedType: types.VerifiedNone,
 	}
 
-	if boolOr(get(js, "is_blue_verified"), false) {
+	if getBool(js.Get("is_blue_verified")) {
 		result.VerifiedType = types.VerifiedBlue
 	}
 
-	if vt := get(js, "verified_type"); notNull(vt) {
-		result.VerifiedType = parseVerifiedType(str(vt), result.VerifiedType)
+	if vt := js.Get("verified_type"); notNull(vt) {
+		result.VerifiedType = parseVerifiedType(vt.Str, result.VerifiedType)
 	}
 
 	expandUserEntities(&result, js)
@@ -110,141 +110,87 @@ func parseUser(js gjson.Result, id string) types.User {
 // parseGraphUserNode is parser.nim's internal parseGraphUser, for user
 // objects embedded in other responses.
 func parseGraphUserNode(js gjson.Result) types.User {
-	user := get(js, "user_result.result")
+	user := js.Get("user_result.result")
 	if isNull(user) {
-		user = get(js, "user_results.result")
+		user = js.Get("user_results.result")
 	}
 
 	if isNull(user) {
-		if notNull(get(js, "core")) {
+		if notNull(js.Get("core")) {
 			user = js
 		} else {
 			return emptyUser()
 		}
 	}
 
-	result := parseUser(get(user, "legacy"), str(get(user, "rest_id")))
+	result := parseUser(user.Get("legacy"), user.Get("rest_id").Str)
 
-	if result.VerifiedType == types.VerifiedNone && boolOr(get(user, "is_blue_verified"), false) {
+	if result.VerifiedType == types.VerifiedNone && getBool(user.Get("is_blue_verified")) {
 		result.VerifiedType = types.VerifiedBlue
 	}
 
 	// fallback to support UserMedia/recent GraphQL updates
 	if result.Username == "" {
-		result.ID = str(get(user, "rest_id"))
-		result.Username = str(get(user, "core.screen_name"))
-		result.Fullname = str(get(user, "core.name"))
-		result.UserPic = strings.ReplaceAll(getImageStr(get(user, "avatar.image_url")), "_normal", "")
+		result.ID = user.Get("rest_id").Str
+		result.Username = user.Get("core.screen_name").Str
+		result.Fullname = user.Get("core.name").Str
+		result.UserPic = strings.ReplaceAll(getImageStr(user.Get("avatar.image_url")), "_normal", "")
 
-		if boolOr(get(user, "is_blue_verified"),
-			boolOr(get(user, "verification.is_blue_verified"), false)) {
+		if boolOr(user.Get("is_blue_verified"),
+			getBool(user.Get("verification.is_blue_verified"))) {
 			result.VerifiedType = types.VerifiedBlue
 		}
 
-		if vt := get(user, "verification.verified_type"); notNull(vt) {
-			result.VerifiedType = parseVerifiedType(str(vt), result.VerifiedType)
+		if vt := user.Get("verification.verified_type"); notNull(vt) {
+			result.VerifiedType = parseVerifiedType(vt.Str, result.VerifiedType)
 		}
 	}
 
 	// "Parody", "Commentary" or "Fan"; "None" (or missing) when not flagged
-	if label := str(get(user, "parody_commentary_fan_label")); label != "" && strings.ToLower(label) != "none" {
+	if label := user.Get("parody_commentary_fan_label").Str; label != "" && strings.ToLower(label) != "none" {
 		result.ParodyLabel = label
 	}
 	return result
 }
 
-func ParseAboutAccount(js gjson.Result) types.AccountInfo {
-	result := types.AccountInfo{VerifiedType: types.VerifiedNone}
-	user := get(js, "data.user_result_by_screen_name.result")
-	if isNull(user) {
-		return result
-	}
-
-	if str(get(user, "unavailable_reason")) == "Suspended" {
-		result.Suspended = true
-		return result
-	}
-
-	result = types.AccountInfo{
-		Username:       str(get(user, "core.screen_name")),
-		Fullname:       str(get(user, "core.name")),
-		JoinDate:       GetTime(get(user, "core.created_at")),
-		UserPic:        strings.ReplaceAll(getImageStr(get(user, "avatar.image_url")), "_normal", ""),
-		AffiliateLabel: str(get(user, "identity_profile_labels_highlighted_label.label.description")),
-		VerifiedType:   types.VerifiedNone,
-	}
-
-	if boolOr(get(user, "is_blue_verified"), false) {
-		result.VerifiedType = types.VerifiedBlue
-	}
-	if vt := get(user, "verification.verified_type"); notNull(vt) {
-		result.VerifiedType = parseVerifiedType(str(vt), result.VerifiedType)
-	}
-
-	if about := get(user, "about_profile"); notNull(about) {
-		result.BasedIn = str(get(about, "account_based_in"))
-		result.Source = str(get(about, "source"))
-		result.AffiliateUsername = str(get(about, "affiliate_username"))
-
-		if n, ok := nimParseInt(strOr(get(about, "username_changes.count"), "0")); ok {
-			result.UsernameChanges = int(n)
-		}
-
-		if lastChange := get(about, "username_changes.last_changed_at_msec"); notNull(lastChange) {
-			result.LastUsernameChange = getTimeFromMsStr(lastChange)
-		}
-	}
-
-	if info := get(user, "verification_info"); notNull(info) {
-		result.IsIdentityVerified = getBool(get(info, "is_identity_verified"))
-		if reason := get(info, "reason"); notNull(reason) {
-			result.OverrideVerifiedYear = getInt(get(reason, "override_verified_year"))
-			if since := get(reason, "verified_since_msec"); notNull(since) {
-				result.VerifiedSince = getTimeFromMsStr(since)
-			}
-		}
-	}
-	return result
-}
-
 func parseBroadcastUser(bc gjson.Result) types.User {
-	user := get(bc, "user_results.result")
-	if !user.IsObject() || str(get(user, "__typename")) == "UserUnavailable" {
+	user := bc.Get("user_results.result")
+	if !user.IsObject() || user.Get("__typename").Str == "UserUnavailable" {
 		return emptyUser()
 	}
 	return parseGraphUserNode(bc)
 }
 
 func parsePeriscopeUser(bc gjson.Result) types.User {
-	pu := get(bc, "periscope_user")
+	pu := bc.Get("periscope_user")
 	if !pu.IsObject() {
 		return emptyUser()
 	}
 	return types.User{
-		ID:       str(get(pu, "rest_id")),
-		Username: str(get(pu, "username")),
-		Fullname: str(get(pu, "display_name")),
-		UserPic:  str(get(pu, "profile_image_url")),
+		ID:       pu.Get("rest_id").Str,
+		Username: pu.Get("username").Str,
+		Fullname: pu.Get("display_name").Str,
+		UserPic:  pu.Get("profile_image_url").Str,
 	}
 }
 
 func ParseBroadcastInfo(js gjson.Result) types.Broadcast {
-	bc := get(js, "data.broadcast")
+	bc := js.Get("data.broadcast")
 	if isNull(bc) {
 		return types.Broadcast{User: emptyUser()}
 	}
 	result := types.Broadcast{
-		Size:               types.MediaSize{Width: getInt(get(bc, "width")), Height: getInt(get(bc, "height"))},
-		ID:                 str(get(bc, "broadcast_id")),
-		Title:              str(get(bc, "status")),
-		State:              strings.ToUpper(str(get(bc, "state"))),
-		Thumb:              str(get(bc, "image_url")),
-		MediaKey:           str(get(bc, "media_key")),
-		TotalWatched:       getInt(get(bc, "total_watched")),
-		StartTime:          getTimeFromMs(get(bc, "start_time")),
-		EndTime:            getTimeFromMs(get(bc, "end_time")),
-		ReplayStart:        getInt(get(bc, "edited_replay.start_time")),
-		AvailableForReplay: getBool(get(bc, "available_for_replay")),
+		Size:               types.MediaSize{Width: getInt(bc.Get("width")), Height: getInt(bc.Get("height"))},
+		ID:                 bc.Get("broadcast_id").Str,
+		Title:              bc.Get("status").Str,
+		State:              strings.ToUpper(bc.Get("state").Str),
+		Thumb:              bc.Get("image_url").Str,
+		MediaKey:           bc.Get("media_key").Str,
+		TotalWatched:       getInt(bc.Get("total_watched")),
+		StartTime:          getTimeFromMs(bc.Get("start_time")),
+		EndTime:            getTimeFromMs(bc.Get("end_time")),
+		ReplayStart:        getInt(bc.Get("edited_replay.start_time")),
+		AvailableForReplay: getBool(bc.Get("available_for_replay")),
 	}
 	result.User = parseBroadcastUser(bc)
 	if result.User.Username == "" {
@@ -255,56 +201,56 @@ func ParseBroadcastInfo(js gjson.Result) types.Broadcast {
 
 func parseSpaceParticipant(js gjson.Result) types.SpaceParticipant {
 	return types.SpaceParticipant{
-		UserID:      str(get(js, "user_results.rest_id")),
-		Username:    str(get(js, "twitter_screen_name")),
-		DisplayName: str(get(js, "display_name")),
-		AvatarURL:   str(get(js, "avatar_url")),
-		IsVerified: getBool(get(js, "is_verified")) ||
-			getBool(get(js, "user_results.result.is_blue_verified")),
+		UserID:      js.Get("user_results.rest_id").Str,
+		Username:    js.Get("twitter_screen_name").Str,
+		DisplayName: js.Get("display_name").Str,
+		AvatarURL:   js.Get("avatar_url").Str,
+		IsVerified: getBool(js.Get("is_verified")) ||
+			getBool(js.Get("user_results.result.is_blue_verified")),
 	}
 }
 
 func ParseAudioSpace(js gjson.Result) types.AudioSpace {
-	space := get(js, "data.audioSpace")
+	space := js.Get("data.audioSpace")
 	if isNull(space) {
 		return types.AudioSpace{Creator: emptyUser()}
 	}
-	meta := get(space, "metadata")
+	meta := space.Get("metadata")
 
 	result := types.AudioSpace{
-		ID:                 str(get(meta, "rest_id")),
-		Title:              str(get(meta, "title")),
-		State:              strings.ToUpper(str(get(meta, "state"))),
-		MediaKey:           str(get(meta, "media_key")),
-		TotalLiveListeners: getInt(get(meta, "total_live_listeners")),
-		TotalReplayWatched: getInt(get(meta, "total_replay_watched")),
-		AvailableForReplay: getBool(get(meta, "is_space_available_for_replay")),
+		ID:                 meta.Get("rest_id").Str,
+		Title:              meta.Get("title").Str,
+		State:              strings.ToUpper(meta.Get("state").Str),
+		MediaKey:           meta.Get("media_key").Str,
+		TotalLiveListeners: getInt(meta.Get("total_live_listeners")),
+		TotalReplayWatched: getInt(meta.Get("total_replay_watched")),
+		AvailableForReplay: getBool(meta.Get("is_space_available_for_replay")),
 	}
 
-	if startedAt := intOr(get(meta, "started_at"), 0); startedAt > 0 {
+	if startedAt := intOr(meta.Get("started_at"), 0); startedAt > 0 {
 		result.StartTime = fromUnixMs(int64(startedAt))
 	}
 
-	if endedAtStr := str(get(meta, "ended_at")); endedAtStr != "" {
-		if endedAt, ok := nimParseInt(endedAtStr); ok && endedAt > 0 {
+	if endedAtStr := meta.Get("ended_at").Str; endedAtStr != "" {
+		if endedAt, ok := parseInt(endedAtStr); ok && endedAt > 0 {
 			result.EndTime = fromUnixMs(endedAt)
 		}
 	}
 
-	result.Creator = parseGraphUserNode(get(meta, "creator_results.result"))
+	result.Creator = parseGraphUserNode(meta.Get("creator_results.result"))
 
-	for _, admin := range arr(get(space, "participants.admins")) {
+	for _, admin := range arr(space.Get("participants.admins")) {
 		result.Admins = append(result.Admins, parseSpaceParticipant(admin))
 	}
 
-	for _, speaker := range arr(get(space, "participants.speakers")) {
+	for _, speaker := range arr(space.Get("participants.speakers")) {
 		result.Speakers = append(result.Speakers, parseSpaceParticipant(speaker))
 	}
 	return result
 }
 
 func ParseGraphCommunity(js gjson.Result) types.Community {
-	c := get(js, "data.communityResults.result")
+	c := js.Get("data.communityResults.result")
 	if isNull(c) {
 		return types.Community{Creator: emptyUser()}
 	}
@@ -313,40 +259,40 @@ func ParseGraphCommunity(js gjson.Result) types.Community {
 }
 
 func parseCommunity(c gjson.Result) types.Community {
-	banner := get(c, "custom_banner_media.media_info")
-	if isNull(get(banner, "original_img_url")) {
-		banner = get(c, "default_banner_media.media_info")
+	banner := c.Get("custom_banner_media.media_info")
+	if isNull(banner.Get("original_img_url")) {
+		banner = c.Get("default_banner_media.media_info")
 	}
 	result := types.Community{
-		ID:          strOr(get(c, "rest_id"), str(get(c, "id_str"))),
-		Name:        str(get(c, "name")),
-		Description: str(get(c, "description")),
-		MemberCount: getInt(get(c, "member_count")),
-		JoinPolicy:  str(get(c, "join_policy")),
-		Category:    str(get(c, "primary_community_topic.topic_name")),
-		Banner:      getImageStr(get(banner, "original_img_url")),
+		ID:          strOr(c.Get("rest_id"), c.Get("id_str").Str),
+		Name:        c.Get("name").Str,
+		Description: c.Get("description").Str,
+		MemberCount: getInt(c.Get("member_count")),
+		JoinPolicy:  c.Get("join_policy").Str,
+		Category:    c.Get("primary_community_topic.topic_name").Str,
+		Banner:      getImageStr(banner.Get("original_img_url")),
 		BannerSize:  imageMediaSize(banner),
-		Creator:     parseGraphUserNode(get(c, "creator_results.result")),
+		Creator:     parseGraphUserNode(c.Get("creator_results.result")),
 	}
-	for _, member := range arr(get(c, "members_facepile_results")) {
-		if pic := getImageStr(get(member, "result.avatar.image_url")); pic != "" {
+	for _, member := range arr(c.Get("members_facepile_results")) {
+		if pic := getImageStr(member.Get("result.avatar.image_url")); pic != "" {
 			result.Facepiles = append(result.Facepiles, pic)
 		}
 	}
 
-	if createdMs := intOr(get(c, "created_at"), 0); createdMs > 0 {
+	if createdMs := intOr(c.Get("created_at"), 0); createdMs > 0 {
 		result.CreatedAt = fromUnixMs(int64(createdMs))
 	}
 
-	for _, rule := range arr(get(c, "rules")) {
+	for _, rule := range arr(c.Get("rules")) {
 		result.Rules = append(result.Rules, types.CommunityRule{
-			Name:        str(get(rule, "name")),
-			Description: str(get(rule, "description")),
+			Name:        rule.Get("name").Str,
+			Description: rule.Get("description").Str,
 		})
 	}
 
-	for _, item := range arr(get(c, "trending_hashtags_slice.items")) {
-		if tag := str(get(item, "hashtag")); tag != "" {
+	for _, item := range arr(c.Get("trending_hashtags_slice.items")) {
+		if tag := item.Get("hashtag").Str; tag != "" {
 			result.Hashtags = append(result.Hashtags, tag)
 		}
 	}
@@ -354,26 +300,26 @@ func parseCommunity(c gjson.Result) types.Community {
 }
 
 func parseListObject(js gjson.Result, owner types.User) types.List {
-	banner := get(js, "custom_banner_media.media_info")
-	if isNull(get(banner, "original_img_url")) {
-		banner = get(js, "default_banner_media.media_info")
+	banner := js.Get("custom_banner_media.media_info")
+	if isNull(banner.Get("original_img_url")) {
+		banner = js.Get("default_banner_media.media_info")
 	}
 	return types.List{
-		ID:          str(get(js, "id_str")),
-		Name:        str(get(js, "name")),
+		ID:          js.Get("id_str").Str,
+		Name:        js.Get("name").Str,
 		Username:    owner.Username,
 		UserID:      owner.ID,
-		Description: str(get(js, "description")),
-		Members:     getInt(get(js, "member_count")),
-		Banner:      getImageStr(get(banner, "original_img_url")),
+		Description: js.Get("description").Str,
+		Members:     getInt(js.Get("member_count")),
+		Banner:      getImageStr(banner.Get("original_img_url")),
 		BannerSize:  imageMediaSize(banner),
 	}
 }
 
 func ParseGraphList(js gjson.Result) types.List {
-	list := get(js, "data.user_by_screen_name.list")
+	list := js.Get("data.user_by_screen_name.list")
 	if isNull(list) {
-		list = get(js, "data.list")
+		list = js.Get("data.list")
 	}
 	if isNull(list) {
 		return types.List{}
@@ -386,28 +332,28 @@ func parseGraphSearchList(js gjson.Result) types.ListSearchResult {
 	result := types.ListSearchResult{
 		List:             parseListObject(js, owner),
 		Owner:            owner,
-		FollowersContext: str(get(js, "followers_context")),
+		FollowersContext: js.Get("followers_context").Str,
 	}
-	for _, url := range arr(get(js, "facepile_urls")) {
-		result.Facepiles = append(result.Facepiles, str(url))
+	for _, url := range arr(js.Get("facepile_urls")) {
+		result.Facepiles = append(result.Facepiles, url.Str)
 	}
 	return result
 }
 
 func parsePoll(js gjson.Result) *types.Poll {
 	result := &types.Poll{}
-	vals := get(js, "binding_values")
+	vals := js.Get("binding_values")
 	// name format is pollNchoice_*
-	if name := str(get(js, "name")); len(name) > 4 {
+	if name := js.Get("name").Str; len(name) > 4 {
 		for i := int('1'); i <= int(name[4]); i++ {
 			choice := "choice" + string([]byte{byte(i)})
-			n, _ := nimParseInt(getStrVal(get(vals, choice+"_count"), "0"))
+			n, _ := parseInt(getStrVal(vals.Get(choice+"_count"), "0"))
 			result.Values = append(result.Values, int(n))
-			result.Options = append(result.Options, getStrVal(get(vals, choice+"_label"), ""))
+			result.Options = append(result.Options, getStrVal(vals.Get(choice+"_label"), ""))
 		}
 	}
 
-	if end := getDateTime(get(vals, "end_datetime_utc.string_value")); end.After(time.Now()) {
+	if end := getDateTime(vals.Get("end_datetime_utc.string_value")); end.After(time.Now()) {
 		result.Status = durationLead(time.Until(end))
 	} else {
 		result.Status = "Final results"
@@ -450,11 +396,11 @@ func durationLead(d time.Duration) string {
 func parseVideoVariants(variants gjson.Result) []types.VideoVariant {
 	result := []types.VideoVariant{}
 	for _, v := range arr(variants) {
-		url := str(get(v, "url"))
-		contentType := parseVideoType(strOr(get(v, "content_type"), "video/mp4"))
+		url := v.Get("url").Str
+		contentType := parseVideoType(strOr(v.Get("content_type"), "video/mp4"))
 		variant := types.VideoVariant{
 			ContentType: contentType,
-			Bitrate:     intOr(get(v, "bit_rate"), intOr(get(v, "bitrate"), 0)),
+			Bitrate:     intOr(v.Get("bit_rate"), intOr(v.Get("bitrate"), 0)),
 			URL:         url,
 		}
 		if contentType == types.VideoMp4 {
@@ -466,7 +412,7 @@ func parseVideoVariants(variants gjson.Result) []types.VideoVariant {
 }
 
 func legacyMediaSize(js gjson.Result) types.MediaSize {
-	return types.MediaSize{Width: getInt(get(js, "original_info.width")), Height: getInt(get(js, "original_info.height"))}
+	return types.MediaSize{Width: getInt(js.Get("original_info.width")), Height: getInt(js.Get("original_info.height"))}
 }
 
 func imageMediaSize(js gjson.Result) types.MediaSize {
@@ -479,28 +425,28 @@ func imageMediaSize(js gjson.Result) types.MediaSize {
 func parseVideo(js gjson.Result) types.Video {
 	result := types.Video{
 		Size:         legacyMediaSize(js),
-		Thumb:        getImageStr(get(js, "media_url_https")),
+		Thumb:        getImageStr(js.Get("media_url_https")),
 		Available:    true,
-		Title:        str(get(js, "ext_alt_text")),
-		DurationMs:   getInt(get(js, "video_info.duration_millis")),
+		Title:        js.Get("ext_alt_text").Str,
+		DurationMs:   getInt(js.Get("video_info.duration_millis")),
 		PlaybackType: types.VideoM3u8,
 	}
 
-	if status := get(js, "ext_media_availability.status"); notNull(status) {
-		if s := str(status); s != "" && strings.ToLower(s) != "available" {
+	if status := js.Get("ext_media_availability.status"); notNull(status) {
+		if s := status.Str; s != "" && strings.ToLower(s) != "available" {
 			result.Available = false
 		}
 	}
 
-	if title := get(js, "additional_media_info.title"); notNull(title) {
-		result.Title = str(title)
+	if title := js.Get("additional_media_info.title"); notNull(title) {
+		result.Title = title.Str
 	}
 
-	if description := get(js, "additional_media_info.description"); notNull(description) {
-		result.Description = str(description)
+	if description := js.Get("additional_media_info.description"); notNull(description) {
+		result.Description = description.Str
 	}
 
-	result.Variants = parseVideoVariants(get(js, "video_info.variants"))
+	result.Variants = parseVideoVariants(js.Get("video_info.variants"))
 	return result
 }
 
@@ -515,48 +461,48 @@ func attributionPath(expanded string) string {
 }
 
 func parseLegacyMediaEntities(js gjson.Result, result *types.Tweet) {
-	for _, m := range arr(get(js, "extended_entities.media")) {
+	for _, m := range arr(js.Get("extended_entities.media")) {
 		switch typeName(m) {
 		case "photo":
 			result.Media = append(result.Media, photoMedia(types.Photo{
 				Size:    legacyMediaSize(m),
-				URL:     getImageStr(get(m, "media_url_https")),
-				AltText: str(get(m, "ext_alt_text")),
+				URL:     getImageStr(m.Get("media_url_https")),
+				AltText: m.Get("ext_alt_text").Str,
 			}))
 		case "video":
 			result.Media = append(result.Media, videoMedia(parseVideo(m)))
-			if user := get(m, "additional_media_info.source_user"); notNull(user) {
+			if user := m.Get("additional_media_info.source_user"); notNull(user) {
 				var u types.User
-				if getInt(get(user, "id")) > 0 {
+				if getInt(user.Get("id")) > 0 {
 					u = parseUser(user, "")
 				} else {
 					u = parseGraphUserNode(user)
 				}
 				result.Attribution = &u
 				// Set attribution link from expanded_url (strip /video/N suffix)
-				if expanded := str(get(m, "expanded_url")); expanded != "" {
+				if expanded := m.Get("expanded_url").Str; expanded != "" {
 					result.AttributionLink = attributionPath(expanded)
 				}
 			}
 		case "animated_gif":
 			result.Media = append(result.Media, gifMedia(types.Gif{
 				Size:    legacyMediaSize(m),
-				URL:     getImageStr(get(idx(get(m, "video_info.variants"), 0), "url")),
-				Thumb:   getImageStr(get(m, "media_url_https")),
-				AltText: str(get(m, "ext_alt_text")),
+				URL:     getImageStr(idx(m.Get("video_info.variants"), 0).Get("url")),
+				Thumb:   getImageStr(m.Get("media_url_https")),
+				AltText: m.Get("ext_alt_text").Str,
 			}))
 		}
 	}
 }
 
 func parseMediaEntities(js gjson.Result, result *types.Tweet) {
-	mediaEntities := get(js, "media_entities")
+	mediaEntities := js.Get("media_entities")
 	if isNull(mediaEntities) {
 		return
 	}
 	var parsedMedia []types.Media
 	for _, mediaEntity := range arr(mediaEntities) {
-		mediaInfo := get(mediaEntity, "media_results.result.media_info")
+		mediaInfo := mediaEntity.Get("media_results.result.media_info")
 		if isNull(mediaInfo) {
 			continue
 		}
@@ -564,39 +510,39 @@ func parseMediaEntities(js gjson.Result, result *types.Tweet) {
 		case "ApiImage":
 			parsedMedia = append(parsedMedia, photoMedia(types.Photo{
 				Size:    imageMediaSize(mediaInfo),
-				URL:     getImageStr(get(mediaInfo, "original_img_url")),
-				AltText: str(get(mediaInfo, "alt_text")),
+				URL:     getImageStr(mediaInfo.Get("original_img_url")),
+				AltText: mediaInfo.Get("alt_text").Str,
 			}))
 		case "ApiVideo":
-			status := get(mediaEntity, "media_results.result.media_availability_v2.status")
+			status := mediaEntity.Get("media_results.result.media_availability_v2.status")
 			parsedMedia = append(parsedMedia, videoMedia(types.Video{
-				Size:         imageMediaSize(get(mediaInfo, "preview_image")),
-				Available:    str(status) == "Available",
-				Thumb:        getImageStr(get(mediaInfo, "preview_image.original_img_url")),
-				Title:        str(get(mediaInfo, "alt_text")),
-				DurationMs:   getInt(get(mediaInfo, "duration_millis")),
-				Variants:     parseVideoVariants(get(mediaInfo, "variants")),
+				Size:         imageMediaSize(mediaInfo.Get("preview_image")),
+				Available:    status.Str == "Available",
+				Thumb:        getImageStr(mediaInfo.Get("preview_image.original_img_url")),
+				Title:        mediaInfo.Get("alt_text").Str,
+				DurationMs:   getInt(mediaInfo.Get("duration_millis")),
+				Variants:     parseVideoVariants(mediaInfo.Get("variants")),
 				PlaybackType: types.VideoM3u8,
 			}))
 
 			// Parse source user for video attribution
-			if sourceUser := get(mediaEntity, "source_user_results.result"); notNull(sourceUser) && result.Attribution == nil {
-				if expanded := str(get(mediaEntity, "expanded_url")); expanded != "" {
+			if sourceUser := mediaEntity.Get("source_user_results.result"); notNull(sourceUser) && result.Attribution == nil {
+				if expanded := mediaEntity.Get("expanded_url").Str; expanded != "" {
 					result.AttributionLink = attributionPath(expanded)
 				}
 				result.Attribution = &types.User{
-					ID:           str(get(sourceUser, "rest_id")),
-					Fullname:     str(get(sourceUser, "core.name")),
-					UserPic:      strings.ReplaceAll(getImageStr(get(sourceUser, "avatar.image_url")), "_normal", ""),
+					ID:           sourceUser.Get("rest_id").Str,
+					Fullname:     sourceUser.Get("core.name").Str,
+					UserPic:      strings.ReplaceAll(getImageStr(sourceUser.Get("avatar.image_url")), "_normal", ""),
 					VerifiedType: types.VerifiedNone,
 				}
 			}
 		case "ApiGif":
 			parsedMedia = append(parsedMedia, gifMedia(types.Gif{
-				Size:    imageMediaSize(get(mediaInfo, "preview_image")),
-				URL:     getImageStr(get(idx(get(mediaInfo, "variants"), 0), "url")),
-				Thumb:   getImageStr(get(mediaInfo, "preview_image.original_img_url")),
-				AltText: str(get(mediaInfo, "alt_text")),
+				Size:    imageMediaSize(mediaInfo.Get("preview_image")),
+				URL:     getImageStr(idx(mediaInfo.Get("variants"), 0).Get("url")),
+				Thumb:   getImageStr(mediaInfo.Get("preview_image.original_img_url")),
+				AltText: mediaInfo.Get("alt_text").Str,
 			}))
 		}
 	}
@@ -607,9 +553,9 @@ func parseMediaEntities(js gjson.Result, result *types.Tweet) {
 }
 
 func parsePromoVideo(js gjson.Result) types.Video {
-	secs, _ := nimParseInt(getStrVal(get(js, "content_duration_seconds"), "0"))
+	secs, _ := parseInt(getStrVal(js.Get("content_duration_seconds"), "0"))
 	result := types.Video{
-		Thumb:        getImageVal(get(js, "player_image_large")),
+		Thumb:        getImageVal(js.Get("player_image_large")),
 		Available:    true,
 		DurationMs:   int(secs) * 1000,
 		PlaybackType: types.VideoVmap,
@@ -617,8 +563,8 @@ func parsePromoVideo(js gjson.Result) types.Video {
 
 	variant := types.VideoVariant{
 		ContentType: types.VideoVmap,
-		URL: getStrVal(get(js, "player_hls_url"), getStrVal(get(js, "player_stream_url"),
-			getStrVal(get(js, "amplify_url_vmap"), ""))),
+		URL: getStrVal(js.Get("player_hls_url"), getStrVal(js.Get("player_stream_url"),
+			getStrVal(js.Get("amplify_url_vmap"), ""))),
 	}
 
 	if strings.Contains(variant.URL, "m3u8") {
@@ -631,15 +577,15 @@ func parsePromoVideo(js gjson.Result) types.Video {
 }
 
 func parseBroadcast(js gjson.Result) types.Card {
-	image := getImageVal(get(js, "broadcast_thumbnail_large"))
-	broadcastURL := getStrVal(get(js, "broadcast_url"), "")
+	image := getImageVal(js.Get("broadcast_thumbnail_large"))
+	broadcastURL := getStrVal(js.Get("broadcast_url"), "")
 	broadcastID := broadcastURL[strings.LastIndexByte(broadcastURL, '/')+1:]
 	streamURL := "/i/broadcasts/" + broadcastID + "/stream"
 	return types.Card{
 		Kind:  types.CardBroadcast,
 		URL:   "/i/broadcasts/" + broadcastID,
-		Title: getStrVal(get(js, "broadcaster_display_name"), ""),
-		Text:  getStrVal(get(js, "broadcast_title"), ""),
+		Title: getStrVal(js.Get("broadcaster_display_name"), ""),
+		Text:  getStrVal(js.Get("broadcast_title"), ""),
 		Image: image,
 		Video: &types.Video{
 			Thumb:        image,
@@ -654,15 +600,15 @@ var cardImageTypes = []string{"summary_photo_image", "player_image", "promo_imag
 	"photo_image_full_size", "thumbnail_image", "thumbnail", "event_thumbnail", "image"}
 
 func parseCard(js, urls gjson.Result) types.Card {
-	vals := get(js, "binding_values")
+	vals := js.Get("binding_values")
 	if isNull(vals) {
 		return types.Card{Kind: types.CardAmplify}
 	}
-	name := str(get(js, "name"))
+	name := js.Get("name").Str
 	kind := parseEnum(name[strings.IndexByte(name, ':')+1:], cardKinds, types.CardUnknown)
 
 	if kind == types.CardUnified {
-		return ParseUnifiedCard(gjson.Parse(str(get(vals, "unified_card.string_value"))))
+		return ParseUnifiedCard(gjson.Parse(vals.Get("unified_card.string_value").Str))
 	}
 
 	result := types.Card{
@@ -670,11 +616,11 @@ func parseCard(js, urls gjson.Result) types.Card {
 		URL:   getCardURL(vals, kind),
 		Dest:  getCardDomain(vals, kind),
 		Title: getCardTitle(vals, kind),
-		Text:  getStrVal(get(vals, "description"), ""),
+		Text:  getStrVal(vals.Get("description"), ""),
 	}
 
 	if result.URL == "" {
-		result.URL = str(get(js, "url"))
+		result.URL = js.Get("url").Str
 	}
 
 	switch kind {
@@ -682,19 +628,19 @@ func parseCard(js, urls gjson.Result) types.Card {
 		v := parsePromoVideo(vals)
 		result.Video = &v
 		if kind == types.CardAppPlayer {
-			result.Text = getStrVal(get(vals, "app_category"), result.Text)
+			result.Text = getStrVal(vals.Get("app_category"), result.Text)
 		}
 	case types.CardBroadcast:
 		result = parseBroadcast(vals)
 	case types.CardLiveEvent:
-		result.Text = getStrVal(get(vals, "event_title"), "")
+		result.Text = getStrVal(vals.Get("event_title"), "")
 	case types.CardPlayer:
-		result.URL = getStrVal(get(vals, "player_url"), "")
+		result.URL = getStrVal(vals.Get("player_url"), "")
 		if strings.Contains(result.URL, "youtube.com") {
 			result.URL = strings.ReplaceAll(result.URL, "/embed/", "/watch?v=")
 		}
 	case types.CardAudiospace:
-		if spaceID := getStrVal(get(vals, "id"), ""); spaceID != "" {
+		if spaceID := getStrVal(vals.Get("id"), ""); spaceID != "" {
 			result.URL = "/i/spaces/" + spaceID
 			result.Title = "Twitter Space"
 			result.Text = "Click to view Space"
@@ -704,7 +650,7 @@ func parseCard(js, urls gjson.Result) types.Card {
 	}
 
 	for _, typ := range cardImageTypes {
-		if img := get(vals, typ+"_large"); notNull(img) {
+		if img := vals.Get(typ + "_large"); notNull(img) {
 			result.Image = getImageVal(img)
 			break
 		}
@@ -715,7 +661,7 @@ func parseCard(js, urls gjson.Result) types.Card {
 		return result
 	}
 	for _, u := range arr(urls) {
-		if str(get(u, "url")) == result.URL {
+		if u.Get("url").Str == result.URL {
 			result.URL = getExpandedURL(u, result.URL)
 			break
 		}
@@ -739,18 +685,18 @@ func parseTweetCard(result *types.Tweet, jsCard, urls gjson.Result) {
 	if isNull(jsCard) {
 		return
 	}
-	name := str(get(jsCard, "name"))
+	name := jsCard.Get("name").Str
 	switch {
 	case strings.Contains(name, "poll"):
 		if strings.Contains(name, "image") {
 			result.Media = append(result.Media, photoMedia(types.Photo{
-				URL: getImageVal(get(jsCard, "binding_values.image_large")),
+				URL: getImageVal(jsCard.Get("binding_values.image_large")),
 			}))
 		}
 		result.Poll = parsePoll(jsCard)
 	case name == "amplify":
-		result.Media = append(result.Media, videoMedia(parsePromoVideo(get(jsCard, "binding_values"))))
-	case name != "" && notNull(get(jsCard, "binding_values")):
+		result.Media = append(result.Media, videoMedia(parsePromoVideo(jsCard.Get("binding_values"))))
+	case name != "" && notNull(jsCard.Get("binding_values")):
 		card := parseCard(jsCard, urls)
 		result.Card = &card
 	}
@@ -762,30 +708,30 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 	}
 
 	var t time.Time
-	if notNull(get(js, "created_at")) {
-		t = GetTime(get(js, "created_at"))
+	if notNull(js.Get("created_at")) {
+		t = GetTime(js.Get("created_at"))
 	} else {
-		t = getTimeFromMs(get(js, "created_at_ms"))
+		t = getTimeFromMs(js.Get("created_at_ms"))
 	}
 
 	result := &types.Tweet{
-		ID:        GetID(get(js, "id_str")),
-		ThreadID:  GetID(get(js, "conversation_id_str")),
-		ReplyID:   GetID(get(js, "in_reply_to_status_id_str")),
-		Text:      str(get(js, "full_text")),
+		ID:        GetID(js.Get("id_str")),
+		ThreadID:  GetID(js.Get("conversation_id_str")),
+		ReplyID:   GetID(js.Get("in_reply_to_status_id_str")),
+		Text:      js.Get("full_text").Str,
 		Time:      t,
-		HasThread: notNull(get(js, "self_thread")),
+		HasThread: notNull(js.Get("self_thread")),
 		Available: true,
-		Sensitive: getBool(get(js, "possibly_sensitive")),
-		User:      types.User{ID: str(get(js, "user_id_str")), VerifiedType: types.VerifiedNone},
-		ExpURL:    str(get(js, "expanded")),
+		Sensitive: getBool(js.Get("possibly_sensitive")),
+		User:      types.User{ID: js.Get("user_id_str").Str, VerifiedType: types.VerifiedNone},
+		ExpURL:    js.Get("expanded").Str,
 		Stats: types.TweetStats{
-			Replies:  getInt(get(js, "reply_count")),
-			Retweets: getInt(get(js, "retweet_count")),
-			Quotes:   getInt(get(js, "quote_count")),
-			Likes:    getInt(get(js, "favorite_count")),
-			Views:    getInt(get(js, "views_count")),
-			Source:   str(get(js, "source")),
+			Replies:  getInt(js.Get("reply_count")),
+			Retweets: getInt(js.Get("retweet_count")),
+			Quotes:   getInt(js.Get("quote_count")),
+			Likes:    getInt(js.Get("favorite_count")),
+			Views:    getInt(js.Get("views_count")),
+			Source:   js.Get("source").Str,
 		},
 	}
 
@@ -795,19 +741,19 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 
 	// fix for pinned threads
 	if result.HasThread && result.ThreadID == 0 {
-		result.ThreadID = GetID(get(js, "self_thread.id_str"))
+		result.ThreadID = GetID(js.Get("self_thread.id_str"))
 	}
 
 	if has(js, "retweeted_status") {
 		result.Retweet = newTweet()
-	} else if getBool(get(js, "is_quote_status")) {
+	} else if getBool(js.Get("is_quote_status")) {
 		q := newTweet()
-		q.ID = GetID(get(js, "quoted_status_id_str"))
+		q.ID = GetID(js.Get("quoted_status_id_str"))
 		result.Quote = q
 	}
 
 	// legacy
-	if rt := get(js, "retweeted_status_id_str"); notNull(rt) {
+	if rt := js.Get("retweeted_status_id_str"); notNull(rt) {
 		r := newTweet()
 		r.ID = GetID(rt)
 		r.Sensitive = result.Sensitive
@@ -817,7 +763,7 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 	}
 
 	// graphql
-	if rt := get(js, "retweeted_status_result.result"); notNull(rt) {
+	if rt := js.Get("retweeted_status_result.result"); notNull(rt) {
 		// needed due to weird edgecase where the actual tweet data isn't included
 		if has(rt, "legacy") || has(rt, "rest_id") {
 			retweet := ParseGraphTweet(rt)
@@ -836,8 +782,8 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 		}
 	}
 
-	if reposts := get(js, "repostedStatusResults"); notNull(reposts) {
-		if rt := get(reposts, "result"); notNull(rt) {
+	if reposts := js.Get("repostedStatusResults"); notNull(reposts) {
+		if rt := reposts.Get("result"); notNull(rt) {
 			if has(rt, "legacy") || has(rt, "rest_id") {
 				retweet := ParseGraphTweet(rt)
 				if retweet.ID != 0 || retweet.Text != "" || retweet.User.ID != "" {
@@ -854,22 +800,19 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 		}
 	}
 
-	parseTweetCard(result, jsCard, get(js, "entities.urls"))
+	parseTweetCard(result, jsCard, js.Get("entities.urls"))
 
 	expandTweetEntities(result, js, hasArticle)
 	parseLegacyMediaEntities(js, result)
 
-	if jsWithheld := get(js, "withheld_in_countries"); notNull(jsWithheld) {
-		var withheldInCountries []string
-		for _, c := range arr(jsWithheld) {
-			withheldInCountries = append(withheldInCountries, str(c))
-		}
+	if jsWithheld := js.Get("withheld_in_countries"); notNull(jsWithheld) {
+		withheldInCountries := stringList(jsWithheld)
 
 		// XX - Content is withheld in all countries
 		// XY - Content is withheld due to a DMCA request.
-		if getBool(get(js, "withheld_copyright")) ||
-			len(withheldInCountries) > 0 && (indexOf(withheldInCountries, "XX") >= 0 ||
-				indexOf(withheldInCountries, "XY") >= 0 ||
+		if getBool(js.Get("withheld_copyright")) ||
+			len(withheldInCountries) > 0 && (slices.Contains(withheldInCountries, "XX") ||
+				slices.Contains(withheldInCountries, "XY") ||
 				strings.Contains(result.Text, "withheld")) {
 			result.Text = strings.TrimSuffix(result.Text, " Learn more.")
 			result.Available = false
@@ -881,11 +824,11 @@ func parseTweet(js, jsCard gjson.Result, replyID int64, hasArticle bool) *types.
 // flattenLegacyCard turns a GraphQL card's {"legacy": {"binding_values":
 // [{"key", "value"}]}} into the legacy {"binding_values": {key: value}} shape.
 func flattenLegacyCard(jsCard gjson.Result) gjson.Result {
-	legacyCard := get(jsCard, "legacy")
+	legacyCard := jsCard.Get("legacy")
 	if isNull(legacyCard) {
 		return jsCard
 	}
-	bindingArray := get(legacyCard, "binding_values")
+	bindingArray := legacyCard.Get("binding_values")
 	if !bindingArray.IsArray() {
 		return jsCard
 	}
@@ -896,16 +839,16 @@ func flattenLegacyCard(jsCard gjson.Result) gjson.Result {
 		return r.Raw
 	}
 	var b strings.Builder
-	b.WriteString(`{"name":` + raw(get(legacyCard, "name")) + `,"url":` + raw(get(legacyCard, "url")) +
+	b.WriteString(`{"name":` + raw(legacyCard.Get("name")) + `,"url":` + raw(legacyCard.Get("url")) +
 		`,"binding_values":{`)
 	for i, item := range arr(bindingArray) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		key, _ := json.Marshal(str(get(item, "key")))
+		key, _ := json.Marshal(item.Get("key").Str)
 		b.Write(key)
 		b.WriteByte(':')
-		b.WriteString(raw(get(item, "value")))
+		b.WriteString(raw(item.Get("value")))
 	}
 	b.WriteString("}}")
 	return gjson.Parse(b.String())
@@ -920,7 +863,7 @@ func ParseGraphTweet(js gjson.Result) *types.Tweet {
 	case "TweetUnavailable":
 		return newTweet()
 	case "TweetTombstone":
-		if text := sel(get(js, "tombstone.richText"), get(js, "tombstone.text")); notNull(text) {
+		if text := first(js, "tombstone.richText", "tombstone.text"); notNull(text) {
 			t := newTweet()
 			t.Text = getTombstone(text)
 			return t
@@ -931,54 +874,54 @@ func ParseGraphTweet(js gjson.Result) *types.Tweet {
 		t.Text = "You're unable to view this Tweet because it's only available to the Subscribers of the account owner."
 		return t
 	case "TweetWithVisibilityResults":
-		return ParseGraphTweet(get(js, "tweet"))
+		return ParseGraphTweet(js.Get("tweet"))
 	}
 
 	if !has(js, "legacy") && !has(js, "rest_id") {
 		return newTweet()
 	}
 
-	jsCard := flattenLegacyCard(sel(get(js, "card"), get(js, "tweet_card"), get(js, "legacy.tweet_card")))
+	jsCard := flattenLegacyCard(first(js, "card", "tweet_card", "legacy.tweet_card"))
 
 	var replyID int64
-	if restID := get(js, "reply_to_results.rest_id"); notNull(restID) {
+	if restID := js.Get("reply_to_results.rest_id"); notNull(restID) {
 		replyID = GetID(restID)
 	}
 
-	hasArticle := str(get(js, "article.article_results.result.title")) != ""
+	hasArticle := js.Get("article.article_results.result.title").Str != ""
 
 	var result *types.Tweet
 	if has(js, "details") {
 		result = &types.Tweet{
-			ID:        GetID(get(js, "rest_id")),
+			ID:        GetID(js.Get("rest_id")),
 			Available: true,
-			Text:      str(get(js, "details.full_text")),
-			Time:      getTimeFromMs(get(js, "details.created_at_ms")),
-			ReplyID:   GetID(get(js, "reply_to_results.rest_id")),
-			IsAd:      getBool(get(js, "content_disclosure.advertising_disclosure.is_paid_promotion")),
-			IsAI:      getBool(get(js, "content_disclosure.ai_generated_disclosure.has_ai_generated_media")),
+			Text:      js.Get("details.full_text").Str,
+			Time:      getTimeFromMs(js.Get("details.created_at_ms")),
+			ReplyID:   GetID(js.Get("reply_to_results.rest_id")),
+			IsAd:      getBool(js.Get("content_disclosure.advertising_disclosure.is_paid_promotion")),
+			IsAI:      getBool(js.Get("content_disclosure.ai_generated_disclosure.has_ai_generated_media")),
 			User:      emptyUser(),
 			Stats: types.TweetStats{
-				Replies:  getInt(get(js, "counts.reply_count")),
-				Retweets: getInt(get(js, "counts.retweet_count")),
-				Quotes:   getInt(get(js, "counts.quote_count")),
-				Likes:    getInt(get(js, "counts.favorite_count")),
+				Replies:  getInt(js.Get("counts.reply_count")),
+				Retweets: getInt(js.Get("counts.retweet_count")),
+				Quotes:   getInt(js.Get("counts.quote_count")),
+				Likes:    getInt(js.Get("counts.favorite_count")),
 			},
 		}
 
-		parseTweetCard(result, jsCard, get(js, "url_entities"))
+		parseTweetCard(result, jsCard, js.Get("url_entities"))
 
 		parseMediaEntities(js, result)
 		if result.Attribution == nil {
-			parseLegacyMediaEntities(get(js, "legacy"), result)
+			parseLegacyMediaEntities(js.Get("legacy"), result)
 		}
 
 		expandTweetEntitiesV2(result, js, hasArticle)
 
 		// Strip video source URL from text (for videos from other tweets)
-		for _, m := range arr(get(js, "media_entities")) {
+		for _, m := range arr(js.Get("media_entities")) {
 			if has(m, "source_status_id_str") {
-				if mediaURL := str(get(m, "url")); mediaURL != "" {
+				if mediaURL := m.Get("url").Str; mediaURL != "" {
 					if i := strings.LastIndex(result.Text, mediaURL); i >= 0 {
 						result.Text = strings.Trim(result.Text[:i], " \t\v\r\n\f")
 					}
@@ -987,50 +930,50 @@ func ParseGraphTweet(js gjson.Result) *types.Tweet {
 			}
 		}
 	} else {
-		result = parseTweet(get(js, "legacy"), jsCard, replyID, hasArticle)
-		result.ID = GetID(get(js, "rest_id"))
+		result = parseTweet(js.Get("legacy"), jsCard, replyID, hasArticle)
+		result.ID = GetID(js.Get("rest_id"))
 	}
 
-	if artNode := get(js, "article.article_results.result"); notNull(artNode) {
-		if artTitle := str(get(artNode, "title")); artTitle != "" {
+	if artNode := js.Get("article.article_results.result"); notNull(artNode) {
+		if artTitle := artNode.Get("title").Str; artTitle != "" {
 			result.ArticlePreview = &types.ArticlePreview{
 				Title:       artTitle,
-				PreviewText: str(get(artNode, "preview_text")),
-				CoverImage: getImageStr(sel(
-					get(artNode, "cover_media_results.result.media_info.original_img_url"),
-					get(artNode, "cover_media.media_info.original_img_url"),
+				PreviewText: artNode.Get("preview_text").Str,
+				CoverImage: getImageStr(first(artNode,
+					"cover_media_results.result.media_info.original_img_url",
+					"cover_media.media_info.original_img_url",
 				)),
 				TweetID: result.ID,
 			}
 		}
 	}
 
-	result.User = parseGraphUserNode(get(js, "core"))
+	result.User = parseGraphUserNode(js.Get("core"))
 
 	if len(result.Reply) == 0 {
-		if replyTo := get(js, "reply_to_user_results.result.core.screen_name"); notNull(replyTo) {
-			result.Reply = []string{str(replyTo)}
+		if replyTo := js.Get("reply_to_user_results.result.core.screen_name"); notNull(replyTo) {
+			result.Reply = []string{replyTo.Str}
 		}
 	}
 
-	if count := get(js, "views.count"); notNull(count) {
-		n, _ := nimParseInt(strOr(count, "0"))
+	if count := js.Get("views.count"); notNull(count) {
+		n, _ := parseInt(strOr(count, "0"))
 		result.Stats.Views = int(n)
 	}
 
-	if source := get(js, "source"); notNull(source) {
-		result.Stats.Source = str(source)
+	if source := js.Get("source"); notNull(source) {
+		result.Stats.Source = source.Str
 	}
 
-	if noteTweet := get(js, "note_tweet.note_tweet_results.result"); notNull(noteTweet) {
+	if noteTweet := js.Get("note_tweet.note_tweet_results.result"); notNull(noteTweet) {
 		expandNoteTweetEntities(result, noteTweet)
 	}
 
-	hasAiDisclosure := getBool(get(js, "content_disclosure.ai_generated_disclosure.has_ai_generated_media"))
+	hasAiDisclosure := getBool(js.Get("content_disclosure.ai_generated_disclosure.has_ai_generated_media"))
 
 	hasGrokPost := false
-	for _, media := range arr(get(js, "legacy.entities.media")) {
-		if str(get(media, "grok_post_id")) != "" {
+	for _, media := range arr(js.Get("legacy.entities.media")) {
+		if media.Get("grok_post_id").Str != "" {
 			hasGrokPost = true
 			break
 		}
@@ -1050,30 +993,30 @@ func ParseGraphTweet(js gjson.Result) *types.Tweet {
 		}
 	}
 
-	if reposts := get(js, "legacy.repostedStatusResults"); notNull(reposts) {
-		if rt := get(reposts, "result"); notNull(rt) {
+	if reposts := js.Get("legacy.repostedStatusResults"); notNull(reposts) {
+		if rt := reposts.Get("result"); notNull(rt) {
 			if has(rt, "legacy") || has(rt, "rest_id") {
 				result.Retweet = ParseGraphTweet(rt)
 			}
 		}
 	}
 
-	if quoted := get(js, "quoted_status_result.result"); notNull(quoted) {
+	if quoted := js.Get("quoted_status_result.result"); notNull(quoted) {
 		result.Quote = ParseGraphTweet(quoted)
 	}
 
-	if quoted := get(js, "quotedPostResults"); notNull(quoted) {
+	if quoted := js.Get("quotedPostResults"); notNull(quoted) {
 		if has(quoted, "result") {
-			result.Quote = ParseGraphTweet(get(quoted, "result"))
+			result.Quote = ParseGraphTweet(quoted.Get("result"))
 		} else {
 			q := newTweet()
-			q.ID = GetID(get(js, "legacy.quoted_status_id_str"))
+			q.ID = GetID(js.Get("legacy.quoted_status_id_str"))
 			result.Quote = q
 		}
 	}
 
 	if result.Quote != nil && !result.Quote.Available {
-		if expanded := str(get(js, "legacy.quoted_status_permalink.expanded")); expanded != "" {
+		if expanded := js.Get("legacy.quoted_status_permalink.expanded").Str; expanded != "" {
 			if utils.IsTwitterURL(expanded) {
 				result.Quote.ExpURL = utils.LocalizeTwitterLink(expanded)
 			}
@@ -1085,55 +1028,56 @@ func ParseGraphTweet(js gjson.Result) *types.Tweet {
 		}
 	}
 
-	for _, id := range arr(get(js, "edit_control.edit_control_initial.edit_tweet_ids")) {
-		n, _ := nimParseInt(str(id))
+	for _, id := range arr(js.Get("edit_control.edit_control_initial.edit_tweet_ids")) {
+		n, _ := parseInt(id.Str)
 		result.History = append(result.History, n)
 	}
 
-	if birdwatch := get(js, "birdwatch_pivot"); notNull(birdwatch) {
+	if birdwatch := js.Get("birdwatch_pivot"); notNull(birdwatch) {
 		result.Note = parseCommunityNote(birdwatch)
-		parseNoteTranslation(get(birdwatch, "note"), result)
+		parseNoteTranslation(birdwatch.Get("note"), result)
 	}
 
-	if trans := get(js, "grok_translated_post_with_availability"); notNull(trans) {
-		if boolOr(get(trans, "is_available"), true) {
+	if trans := js.Get("grok_translated_post_with_availability"); notNull(trans) {
+		if boolOr(trans.Get("is_available"), true) {
 			result.Translatable = true
-			if data := get(trans, "data"); notNull(data) {
-				if text := str(get(data, "translation")); text != "" {
-					result.Translation = expandTranslation(text, get(data, "entities"))
-					result.TransLang = str(get(data, "source_language"))
+			if data := trans.Get("data"); notNull(data) {
+				if text := data.Get("translation").Str; text != "" {
+					result.Translation = expandTranslation(text, data.Get("entities"))
+					result.TransLang = data.Get("source_language").Str
 				}
 			}
 		}
 	}
 
-	result.IsTranslatable = getBool(get(js, "is_translatable"))
-	result.HasBirdwatch = getBool(get(js, "has_birdwatch_notes")) || notNull(get(js, "birdwatch_pivot"))
+	result.IsTranslatable = getBool(js.Get("is_translatable"))
+	result.HasBirdwatch = getBool(js.Get("has_birdwatch_notes")) || notNull(js.Get("birdwatch_pivot"))
 
-	if community := get(js, "community_results.result"); notNull(community) {
-		id := strOr(get(community, "id_str"), str(get(community, "rest_id")))
+	if community := js.Get("community_results.result"); notNull(community) {
+		id := strOr(community.Get("id_str"), community.Get("rest_id").Str)
 		if id != "" && strings.Trim(id, "0123456789") == "" {
 			result.CommunityID = id
-			result.CommunityName = str(get(community, "name"))
+			result.CommunityName = community.Get("name").Str
 		}
 	}
 	return result
 }
 
 func getConvSection(js gjson.Result) string {
-	details := sel(
-		get(js, "item.client_event_info.details"),
-		get(js, "item.clientEventInfo.details"),
+	details := first(js,
+		"item.client_event_info.details",
+		"item.clientEventInfo.details",
 	)
-	return str(sel(
-		get(details, "conversation_details.conversation_section"),
-		get(details, "conversationDetails.conversationSection"),
-	))
+	return first(details,
+		"conversation_details.conversation_section",
+		"conversationDetails.conversationSection",
+	).Str
+
 }
 
 func parseGraphThread(js gjson.Result) (thread types.Chain, self bool) {
 	checkedSection := false
-	for _, t := range arr(get(js, "content.items")) {
+	for _, t := range arr(js.Get("content.items")) {
 		entryID := entryID(t)
 		switch {
 		case strings.Contains(entryID, "tweet-") && !strings.Contains(entryID, "promoted"):
@@ -1147,11 +1091,11 @@ func parseGraphThread(js gjson.Result) (thread types.Chain, self bool) {
 			if tweet := getTweetResult(t, "item"); notNull(tweet) {
 				thread.Content = append(thread.Content, ParseGraphTweet(tweet))
 
-				tweetDisplayType := sel(
-					get(t, "item.content.tweet_display_type"),
-					get(t, "item.itemContent.tweetDisplayType"),
+				tweetDisplayType := first(t,
+					"item.content.tweet_display_type",
+					"item.itemContent.tweetDisplayType",
 				)
-				if str(tweetDisplayType) == "SelfThread" {
+				if tweetDisplayType.Str == "SelfThread" {
 					self = true
 				}
 			} else {
@@ -1160,7 +1104,7 @@ func parseGraphThread(js gjson.Result) (thread types.Chain, self bool) {
 				thread.Content = append(thread.Content, placeholder)
 			}
 		case strings.Contains(entryID, "cursor-showmore"):
-			thread.Cursor = str(get(t, "item.content.value"))
+			thread.Cursor = t.Get("item.content.value").Str
 			thread.HasMore = true
 		}
 	}
@@ -1168,50 +1112,26 @@ func parseGraphThread(js gjson.Result) (thread types.Chain, self bool) {
 }
 
 func ParseGraphTweetResult(js gjson.Result) *types.Tweet {
-	if tweet := get(js, "data.tweet_result.result"); notNull(tweet) {
+	if tweet := js.Get("data.tweet_result.result"); notNull(tweet) {
 		return ParseGraphTweet(tweet)
 	}
 	return nil
-}
-
-func ParseTweetByRestID(js gjson.Result) *types.Tweet {
-	if tweet := get(js, "data.tweetResult.result"); notNull(tweet) {
-		return ParseGraphTweet(tweet)
-	}
-	return nil
-}
-
-func ParseGraphTweetResults(js gjson.Result) []*types.Tweet {
-	var result []*types.Tweet
-	for _, item := range arr(get(js, "data.tweetResult")) {
-		tweet := get(item, "result")
-		if isNull(tweet) {
-			continue
-		}
-		if t := ParseGraphTweet(tweet); t != nil {
-			result = append(result, t)
-		}
-	}
-	return result
 }
 
 func ParseGraphConversation(js gjson.Result, tweetID string) *types.Conversation {
 	result := &types.Conversation{Replies: types.Result[types.Chain]{Beginning: true}}
 
-	instructions := sel(
-		get(js, "data.timelineResponse.instructions"),
-		get(js, "data.timeline_response.instructions"),
-		get(js, "data.threaded_conversation_with_injections_v2.instructions"),
+	instructions := first(js,
+		"data.timelineResponse.instructions",
+		"data.timeline_response.instructions",
+		"data.threaded_conversation_with_injections_v2.instructions",
 	)
-	if length(instructions) == 0 {
-		return result
-	}
 
 	for _, i := range arr(instructions) {
 		if typeName(i) != "TimelineAddEntries" {
 			continue
 		}
-		for _, e := range arr(get(i, "entries")) {
+		for _, e := range arr(i.Get("entries")) {
 			entryID := entryID(e)
 			switch {
 			case strings.HasPrefix(entryID, "tweet-"):
@@ -1241,10 +1161,10 @@ func ParseGraphConversation(js gjson.Result, tweetID string) *types.Conversation
 					result.Replies.Content = append(result.Replies.Content, thread)
 				}
 			case strings.HasPrefix(entryID, "tombstone"):
-				content := sel(get(e, "content.content"), get(e, "content.itemContent"))
+				content := first(e, "content.content", "content.itemContent")
 				tweet := newTweet()
 				tweet.ID = ParseID(entryID)
-				tweet.Text = getTombstone(get(content, "tombstoneInfo.richText"))
+				tweet.Text = getTombstone(content.Get("tombstoneInfo.richText"))
 
 				if itoa(tweet.ID) == tweetID {
 					result.Tweet = tweet
@@ -1252,11 +1172,12 @@ func ParseGraphConversation(js gjson.Result, tweetID string) *types.Conversation
 					result.Before.Content = append(result.Before.Content, tweet)
 				}
 			case strings.HasPrefix(entryID, "cursor-bottom"):
-				result.Replies.Bottom = str(sel(
-					get(e, "content.value"),
-					get(e, "content.content.value"),
-					get(e, "content.itemContent.value"),
-				))
+				result.Replies.Bottom = first(e,
+					"content.value",
+					"content.content.value",
+					"content.itemContent.value",
+				).Str
+
 			}
 		}
 	}
@@ -1265,25 +1186,22 @@ func ParseGraphConversation(js gjson.Result, tweetID string) *types.Conversation
 
 func ParseGraphEditHistory(js gjson.Result, tweetID string) types.EditHistory {
 	var result types.EditHistory
-	instructions := get(js, "data.tweet_result_by_rest_id.result.edit_history_timeline.timeline.instructions")
-	if length(instructions) == 0 {
-		return result
-	}
+	instructions := js.Get("data.tweet_result_by_rest_id.result.edit_history_timeline.timeline.instructions")
 
 	for _, i := range arr(instructions) {
 		if typeName(i) != "TimelineAddEntries" {
 			continue
 		}
-		for _, e := range arr(get(i, "entries")) {
+		for _, e := range arr(i.Get("entries")) {
 			switch entryID(e) {
 			case "latestTweet":
-				if item := idx(get(e, "content.items"), 0); notNull(item) {
+				if item := idx(e.Get("content.items"), 0); notNull(item) {
 					if tweetResult := getTweetResult(item, "item"); notNull(tweetResult) {
 						result.Latest = ParseGraphTweet(tweetResult)
 					}
 				}
 			case "staleTweets":
-				for _, item := range arr(get(e, "content.items")) {
+				for _, item := range arr(e.Get("content.items")) {
 					if tweetResult := getTweetResult(item, "item"); notNull(tweetResult) {
 						result.History = append(result.History, ParseGraphTweet(tweetResult))
 					}
@@ -1311,7 +1229,7 @@ func extractTweetsFromModuleItems(items gjson.Result) []*types.Tweet {
 func extractListsFromItems(items gjson.Result) []types.ListSearchResult {
 	var result []types.ListSearchResult
 	for _, item := range arr(items) {
-		if listJs := get(item, "item.itemContent.list"); notNull(listJs) {
+		if listJs := item.Get("item.itemContent.list"); notNull(listJs) {
 			if r := parseGraphSearchList(listJs); r.List.ID != "" {
 				result = append(result, r)
 			}
@@ -1326,22 +1244,22 @@ func extractTweetsFromEntry(e gjson.Result) []*types.Tweet {
 		if !tweet.Available {
 			tweet.ID = ParseID(entryID(e))
 		}
-		if context := get(e, "content.itemContent.socialContext"); tweet.Available &&
-			tweet.Retweet == nil && str(get(context, "contextType")) == "Community" {
+		if context := e.Get("content.itemContent.socialContext"); tweet.Available &&
+			tweet.Retweet == nil && context.Get("contextType").Str == "Community" {
 			if tweet.CommunityID == "" {
-				link := strings.TrimRight(str(get(context, "landingUrl.url")), "/")
+				link := strings.TrimRight(context.Get("landingUrl.url").Str, "/")
 				id := link[strings.LastIndex(link, "/")+1:]
 				if id != "" && strings.Trim(id, "0123456789") == "" {
 					tweet.CommunityID = id
 				}
 			}
 			if tweet.CommunityID != "" && tweet.CommunityName == "" {
-				tweet.CommunityName = str(get(context, "text"))
+				tweet.CommunityName = context.Get("text").Str
 			}
 		}
 		return []*types.Tweet{tweet}
 	}
-	return extractTweetsFromModuleItems(get(e, "content.items"))
+	return extractTweetsFromModuleItems(e.Get("content.items"))
 }
 
 // addSingles appends each tweet as its own timeline entry.
@@ -1352,34 +1270,26 @@ func addSingles(content []types.Tweets, tweets []*types.Tweet) []types.Tweets {
 	return content
 }
 
-func graphTimelineInstructions(js gjson.Result) gjson.Result {
-	return sel(
-		get(js, "data.list.timeline_response.timeline.instructions"),
-		get(js, "data.user.result.timeline.timeline.instructions"),
-		get(js, "data.user_result.result.timeline_response.timeline.instructions"),
+// ParseGraphTimeline distinguishes a valid empty timeline from a missing one.
+func ParseGraphTimeline(js gjson.Result, after string) (types.Profile, bool) {
+	instructions := first(js,
+		"data.list.timeline_response.timeline.instructions",
+		"data.user.result.timeline.timeline.instructions",
+		"data.user_result.result.timeline_response.timeline.instructions",
 	)
-}
-
-// HasGraphTimelineInstructions recognizes the timeline response even when it
-// contains an empty array of instructions.
-func HasGraphTimelineInstructions(js gjson.Result) bool {
-	return graphTimelineInstructions(js).IsArray()
-}
-
-func ParseGraphTimeline(js gjson.Result, after string) types.Profile {
 	result := types.Profile{
 		User:        emptyUser(),
 		Tweets:      types.Timeline{Beginning: after == ""},
 		AccountInfo: types.AccountInfo{VerifiedType: types.VerifiedNone},
 	}
 
-	for _, i := range arr(graphTimelineInstructions(js)) {
-		if moduleItems := get(i, "moduleItems"); notNull(moduleItems) {
+	for _, i := range arr(instructions) {
+		if moduleItems := i.Get("moduleItems"); notNull(moduleItems) {
 			result.Tweets.Content = addSingles(result.Tweets.Content, extractTweetsFromModuleItems(moduleItems))
 			continue
 		}
 
-		if entries := get(i, "entries"); notNull(entries) {
+		if entries := i.Get("entries"); notNull(entries) {
 			for _, e := range arr(entries) {
 				entryID := entryID(e)
 				switch {
@@ -1389,65 +1299,20 @@ func ParseGraphTimeline(js gjson.Result, after string) types.Profile {
 					thread, _ := parseGraphThread(e)
 					result.Tweets.Content = append(result.Tweets.Content, thread.Content)
 				case strings.HasPrefix(entryID, "cursor-bottom"):
-					result.Tweets.Bottom = str(get(e, "content.value"))
+					result.Tweets.Bottom = e.Get("content.value").Str
 				}
 			}
 		}
 
 		if after == "" && typeName(i) == "TimelinePinEntry" {
-			if tweets := extractTweetsFromEntry(get(i, "entry")); len(tweets) > 0 {
+			if tweets := extractTweetsFromEntry(i.Get("entry")); len(tweets) > 0 {
 				tweet := tweets[0]
 				tweet.Pinned = true
 				result.Pinned = tweet
 			}
 		}
 	}
-	return result
-}
-
-func ParseGraphPhotoRail(js gjson.Result) types.PhotoRail {
-	result := types.PhotoRail{}
-
-	instructions := sel(
-		get(js, "data.user.result.timeline.timeline.instructions"),
-		get(js, "data.user_result.result.timeline_response.timeline.instructions"),
-	)
-	if length(instructions) == 0 {
-		return result
-	}
-
-	for _, i := range arr(instructions) {
-		if moduleItems := get(i, "moduleItems"); notNull(moduleItems) {
-			for _, t := range extractTweetsFromModuleItems(moduleItems) {
-				if photo := ExtractGalleryPhoto(t); photo.URL != "" {
-					result = append(result, photo)
-				}
-				if len(result) == 16 {
-					return result
-				}
-			}
-			continue
-		}
-
-		if typeName(i) != "TimelineAddEntries" {
-			continue
-		}
-
-		for _, e := range arr(get(i, "entries")) {
-			entryID := entryID(e)
-			if strings.HasPrefix(entryID, "tweet") || strings.HasPrefix(entryID, "profile-grid") {
-				for _, t := range extractTweetsFromEntry(e) {
-					if photo := ExtractGalleryPhoto(t); photo.URL != "" {
-						result = append(result, photo)
-					}
-					if len(result) == 16 {
-						return result
-					}
-				}
-			}
-		}
-	}
-	return result
+	return result, instructions.IsArray()
 }
 
 // ParseGraphPhotoRailFromTweets extracts up to 16 gallery photos from timeline threads.
@@ -1469,24 +1334,21 @@ func ParseGraphPhotoRailFromTweets(threads []types.Tweets) types.PhotoRail {
 func ParseGraphRetweetersTimeline(js gjson.Result, after string) types.UsersTimeline {
 	result := types.UsersTimeline{Beginning: after == ""}
 
-	instructions := get(js, "data.retweeters_timeline.timeline.instructions")
-	if length(instructions) == 0 {
-		return result
-	}
+	instructions := js.Get("data.retweeters_timeline.timeline.instructions")
 
 	for _, instruction := range arr(instructions) {
 		if typeName(instruction) != "TimelineAddEntries" {
 			continue
 		}
-		for _, e := range arr(get(instruction, "entries")) {
-			switch str(get(e, "content.entryType")) {
+		for _, e := range arr(instruction.Get("entries")) {
+			switch e.Get("content.entryType").Str {
 			case "TimelineTimelineItem":
-				if userRes := get(e, "content.itemContent.user_results.result"); notNull(userRes) {
+				if userRes := e.Get("content.itemContent.user_results.result"); notNull(userRes) {
 					result.Content = append(result.Content, parseGraphUserNode(userRes))
 				}
 			case "TimelineTimelineCursor":
-				if str(get(e, "content.cursorType")) == "Bottom" {
-					result.Bottom = str(get(e, "content.value"))
+				if e.Get("content.cursorType").Str == "Bottom" {
+					result.Bottom = e.Get("content.value").Str
 				}
 			}
 		}
@@ -1497,7 +1359,7 @@ func ParseGraphRetweetersTimeline(js gjson.Result, after string) types.UsersTime
 func stringList(js gjson.Result) []string {
 	var out []string
 	for _, t := range arr(js) {
-		out = append(out, str(t))
+		out = append(out, t.Str)
 	}
 	return out
 }
@@ -1505,16 +1367,16 @@ func stringList(js gjson.Result) []string {
 func parseBirdwatchNote(note gjson.Result, classification string, misleading bool) types.BirdwatchNote {
 	trans := parseNoteTrans(note)
 	return types.BirdwatchNote{
-		ID:             str(get(note, "rest_id")),
-		Text:           str(get(note, "data_v1.summary.text")),
-		Helpful:        str(get(note, "rating_status")) == "CurrentlyRatedHelpful",
+		ID:             note.Get("rest_id").Str,
+		Text:           note.Get("data_v1.summary.text").Str,
+		Helpful:        note.Get("rating_status").Str == "CurrentlyRatedHelpful",
 		Misleading:     misleading,
-		CreatedAt:      getTimeFromMs(get(note, "created_at")),
-		AuthorAlias:    str(get(note, "birdwatch_profile.alias")),
+		CreatedAt:      getTimeFromMs(note.Get("created_at")),
+		AuthorAlias:    note.Get("birdwatch_profile.alias").Str,
 		Classification: classification,
-		MisleadingTags: stringList(get(note, "data_v1.misleading_tags")),
-		HelpfulTags:    stringList(get(note, "helpful_tags")),
-		DecidedBy:      str(get(note, "decided_by")),
+		MisleadingTags: stringList(note.Get("data_v1.misleading_tags")),
+		HelpfulTags:    stringList(note.Get("helpful_tags")),
+		DecidedBy:      note.Get("decided_by").Str,
 		Translatable:   trans.translatable,
 		IsTranslatable: trans.flagged,
 		Translation:    trans.text,
@@ -1524,44 +1386,44 @@ func parseBirdwatchNote(note gjson.Result, classification string, misleading boo
 
 func ParseBirdwatchNotes(js gjson.Result) types.BirdwatchNotes {
 	var result types.BirdwatchNotes
-	tweetResult := get(js, "data.tweet_result_by_rest_id.result")
+	tweetResult := js.Get("data.tweet_result_by_rest_id.result")
 	if isNull(tweetResult) {
 		return result
 	}
 
 	extractNotes := func(bucket gjson.Result, misleading bool) {
-		for _, note := range arr(get(bucket, "notes")) {
+		for _, note := range arr(bucket.Get("notes")) {
 			result.Notes = append(result.Notes,
-				parseBirdwatchNote(note, str(get(note, "data_v1.classification")), misleading))
+				parseBirdwatchNote(note, note.Get("data_v1.classification").Str, misleading))
 		}
 	}
 
 	// misleading notes first, then not-misleading, per each bucket's own order
-	extractNotes(get(tweetResult, "misleading_birdwatch_notes"), true)
-	extractNotes(get(tweetResult, "not_misleading_birdwatch_notes"), false)
+	extractNotes(tweetResult.Get("misleading_birdwatch_notes"), true)
+	extractNotes(tweetResult.Get("not_misleading_birdwatch_notes"), false)
 	return result
 }
 
 func ParseBirdwatchHistory(js gjson.Result) types.BirdwatchHistory {
 	var result types.BirdwatchHistory
-	profile := get(js, "data.birdwatch_profile_by_alias")
+	profile := js.Get("data.birdwatch_profile_by_alias")
 	if isNull(profile) {
 		return result
 	}
 
-	result.Alias = str(get(profile, "alias"))
-	result.Bottom = str(get(profile, "notes_slice.slice_info.next_cursor"))
+	result.Alias = profile.Get("alias").Str
+	result.Bottom = profile.Get("notes_slice.slice_info.next_cursor").Str
 
-	for _, note := range arr(get(profile, "notes_slice.notes")) {
-		tweetResult := get(note, "tweet_results.result")
+	for _, note := range arr(profile.Get("notes_slice.notes")) {
+		tweetResult := note.Get("tweet_results.result")
 		result.Notes = append(result.Notes, types.BirdwatchHistoryNote{
-			ID:             str(get(note, "rest_id")),
-			Text:           str(get(note, "data_v1.summary.text")),
-			Helpful:        str(get(note, "rating_status")) == "CurrentlyRatedHelpful",
-			Classification: str(get(note, "data_v1.classification")),
-			CreatedAt:      getTimeFromMs(get(note, "created_at")),
-			TweetID:        GetID(get(tweetResult, "rest_id")),
-			TweetUsername:  str(get(tweetResult, "core.user_results.result.core.screen_name")),
+			ID:             note.Get("rest_id").Str,
+			Text:           note.Get("data_v1.summary.text").Str,
+			Helpful:        note.Get("rating_status").Str == "CurrentlyRatedHelpful",
+			Classification: note.Get("data_v1.classification").Str,
+			CreatedAt:      getTimeFromMs(note.Get("created_at")),
+			TweetID:        GetID(tweetResult.Get("rest_id")),
+			TweetUsername:  tweetResult.Get("core.user_results.result.core.screen_name").Str,
 		})
 	}
 	return result
@@ -1569,15 +1431,15 @@ func ParseBirdwatchHistory(js gjson.Result) types.BirdwatchHistory {
 
 func ParseBirdwatchOneNote(js gjson.Result) types.BirdwatchSingleNote {
 	var result types.BirdwatchSingleNote
-	note := get(js, "data.birdwatch_note_by_rest_id")
+	note := js.Get("data.birdwatch_note_by_rest_id")
 	if isNull(note) {
 		return result
 	}
 
-	classification := str(get(note, "data_v1.classification"))
+	classification := note.Get("data_v1.classification").Str
 	result.Note = parseBirdwatchNote(note, classification,
 		classification == "MisinformedOrPotentiallyMisleading")
-	result.TweetID = GetID(get(note, "tweet_results.result.rest_id"))
+	result.TweetID = GetID(note.Get("tweet_results.result.rest_id"))
 	return result
 }
 
@@ -1604,11 +1466,8 @@ func sortNewestFirst(tl *types.Timeline) {
 // parseNoteTimeline reads the tweet entries of a birdwatch timeline.
 func parseNoteTimeline(instructions gjson.Result) types.Timeline {
 	result := types.Timeline{Beginning: true}
-	if length(instructions) == 0 {
-		return result
-	}
 	for _, i := range arr(instructions) {
-		if entries := get(i, "entries"); notNull(entries) {
+		if entries := i.Get("entries"); notNull(entries) {
 			for _, e := range arr(entries) {
 				if strings.HasPrefix(entryID(e), "tweet") {
 					for _, tweet := range extractTweetsFromEntry(e) {
@@ -1624,48 +1483,40 @@ func parseNoteTimeline(instructions gjson.Result) types.Timeline {
 }
 
 func ParseBirdwatchGlobalTimeline(js gjson.Result) types.Timeline {
-	return parseNoteTimeline(get(js,
+	return parseNoteTimeline(js.Get(
 		"data.viewer.birdwatch_home_page.body.initialTimeline.timeline.timeline.instructions"))
 }
 
-func ParseGenericTweetTimeline(js gjson.Result) types.Timeline {
-	return parseNoteTimeline(get(js, "data.timeline.timeline.instructions"))
-}
-
-// parseGraphSearch is Nim's generic parseGraphSearch[T]: entry handles one
-// TimelineAddEntries entry and module one TimelineAddToModule's items.
+// Searches can return standalone entries or a module of related items.
 func parseGraphSearch[T any](js gjson.Result, after string,
 	entry func(e gjson.Result, entryID string) []T, module func(items gjson.Result) []T) types.Result[T] {
 	result := types.Result[T]{Beginning: after == ""}
 
-	instructions := sel(
-		get(js, "data.search.timeline_response.timeline.instructions"),
-		get(js, "data.search_by_raw_query.search_timeline.timeline.instructions"),
-		get(js, "data.search_by_raw_query.communities_posts_search_page.timeline.instructions"),
-		get(js, "data.search_by_raw_query.communities_latest_posts_search_page.timeline.instructions"),
+	instructions := first(js,
+		"data.search.timeline_response.timeline.instructions",
+		"data.search_by_raw_query.search_timeline.timeline.instructions",
+		"data.search_by_raw_query.communities_posts_search_page.timeline.instructions",
+		"data.search_by_raw_query.communities_latest_posts_search_page.timeline.instructions",
 	)
-	if length(instructions) == 0 {
-		return result
-	}
 
 	for _, instruction := range arr(instructions) {
 		switch typeName(instruction) {
 		case "TimelineAddEntries":
-			for _, e := range arr(get(instruction, "entries")) {
+			for _, e := range arr(instruction.Get("entries")) {
 				entryID := entryID(e)
 				result.Content = append(result.Content, entry(e, entryID)...)
 
 				if strings.HasPrefix(entryID, "cursor-bottom") {
-					result.Bottom = str(get(e, "content.value"))
+					result.Bottom = e.Get("content.value").Str
 				}
 			}
 		case "TimelineAddToModule":
 			if module != nil {
-				result.Content = append(result.Content, module(get(instruction, "moduleItems"))...)
+				result.Content = append(result.Content, module(instruction.Get("moduleItems"))...)
 			}
 		case "TimelineReplaceEntry":
-			if strings.HasPrefix(str(get(instruction, "entry_id_to_replace")), "cursor-bottom") {
-				result.Bottom = str(get(instruction, "entry.content.value"))
+			if strings.HasPrefix(instruction.Get("entry_id_to_replace").Str, "cursor-bottom") {
+				result.Bottom = instruction.Get("entry.content.value").Str
 			}
 		}
 	}
@@ -1691,7 +1542,7 @@ func ParseGraphSearchUsers(js gjson.Result, after string) types.Result[types.Use
 	return parseGraphSearch(js, after,
 		func(e gjson.Result, entryID string) []types.User {
 			if strings.HasPrefix(entryID, "user") {
-				if userRes := get(e, "content.itemContent"); notNull(userRes) {
+				if userRes := e.Get("content.itemContent"); notNull(userRes) {
 					return []types.User{parseGraphUserNode(userRes)}
 				}
 			}
@@ -1703,7 +1554,7 @@ func ParseGraphSearchLists(js gjson.Result, after string) types.Result[types.Lis
 	return parseGraphSearch(js, after,
 		func(e gjson.Result, entryID string) []types.ListSearchResult {
 			if strings.HasPrefix(entryID, "list-search") {
-				return extractListsFromItems(get(e, "content.items"))
+				return extractListsFromItems(e.Get("content.items"))
 			}
 			return nil
 		},
@@ -1713,18 +1564,15 @@ func ParseGraphSearchLists(js gjson.Result, after string) types.Result[types.Lis
 func ParseGraphCommunityTimeline(js gjson.Result, after string) types.Timeline {
 	result := types.Timeline{Beginning: after == ""}
 
-	communityResult := get(js, "data.communityResults.result")
-	instructions := sel(
-		get(communityResult, "ranked_community_timeline.timeline.instructions"),
-		get(communityResult, "community_media_timeline.timeline.instructions"),
-		get(communityResult, "community_filtered_timeline.timeline.instructions"),
+	communityResult := js.Get("data.communityResults.result")
+	instructions := first(communityResult,
+		"ranked_community_timeline.timeline.instructions",
+		"community_media_timeline.timeline.instructions",
+		"community_filtered_timeline.timeline.instructions",
 	)
-	if length(instructions) == 0 {
-		return result
-	}
 
 	for _, i := range arr(instructions) {
-		if entries := get(i, "entries"); notNull(entries) {
+		if entries := i.Get("entries"); notNull(entries) {
 			for _, e := range arr(entries) {
 				entryID := entryID(e)
 				switch {
@@ -1732,13 +1580,13 @@ func ParseGraphCommunityTimeline(js gjson.Result, after string) types.Timeline {
 					strings.HasPrefix(entryID, "communities-grid"):
 					result.Content = addSingles(result.Content, extractTweetsFromEntry(e))
 				case strings.HasPrefix(entryID, "cursor-bottom"):
-					result.Bottom = str(get(e, "content.value"))
+					result.Bottom = e.Get("content.value").Str
 				}
 			}
 		}
 
 		if after == "" && typeName(i) == "TimelinePinEntry" {
-			tweets := extractTweetsFromEntry(get(i, "entry"))
+			tweets := extractTweetsFromEntry(i.Get("entry"))
 			for _, tweet := range tweets {
 				tweet.Pinned = true
 			}
@@ -1754,18 +1602,18 @@ func ParseGraphCommunityTimeline(js gjson.Result, after string) types.Timeline {
 func ParseGraphCommunityMembers(js gjson.Result, after string) types.Result[types.User] {
 	result := types.Result[types.User]{Beginning: after == ""}
 
-	r := get(js, "data.communityResults.result")
-	slice := get(r, "moderators_slice")
-	if notNull(get(r, "members_slice")) {
-		slice = get(r, "members_slice")
+	r := js.Get("data.communityResults.result")
+	slice := r.Get("moderators_slice")
+	if notNull(r.Get("members_slice")) {
+		slice = r.Get("members_slice")
 	}
-	for _, item := range arr(get(slice, "items_results")) {
-		if user := parseGraphUserNode(get(item, "result")); user.Username != "" {
+	for _, item := range arr(slice.Get("items_results")) {
+		if user := parseGraphUserNode(item.Get("result")); user.Username != "" {
 			result.Content = append(result.Content, user)
 		}
 	}
 
-	if cursor := str(get(slice, "slice_info.next_cursor")); cursor != "" {
+	if cursor := slice.Get("slice_info.next_cursor").Str; cursor != "" {
 		result.Bottom = cursor
 	}
 	return result

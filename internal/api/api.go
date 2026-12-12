@@ -327,10 +327,11 @@ func parseProfileTimeline(js gjson.Result, after string) (types.Profile, error) 
 			Tweets: types.Timeline{Beginning: after == ""},
 		}, nil
 	}
-	if !parser.HasGraphTimelineInstructions(js) {
+	profile, ok := parser.ParseGraphTimeline(js, after)
+	if !ok {
 		return types.Profile{}, types.ErrRateLimited
 	}
-	return parser.ParseGraphTimeline(js, after), nil
+	return profile, nil
 }
 
 // GraphCommunity fetches a community.
@@ -427,7 +428,8 @@ func GraphListTweets(ctx context.Context, id, after string) (types.Timeline, err
 	if err != nil {
 		return types.Timeline{}, err
 	}
-	return parser.ParseGraphTimeline(js, after).Tweets, nil
+	profile, _ := parser.ParseGraphTimeline(js, after)
+	return profile.Tweets, nil
 }
 
 // GraphListBySlug fetches the list slug owned by the user name.

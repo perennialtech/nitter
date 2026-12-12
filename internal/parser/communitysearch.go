@@ -29,13 +29,13 @@ func ParseGraphCommunitySearch(js gjson.Result, after string) types.Result[types
 		}
 		node.ForEach(func(key, child gjson.Result) bool {
 			if key.Str == "next_cursor" && result.Bottom == "" {
-				result.Bottom = str(child)
+				result.Bottom = child.Str
 			}
 			walk(child)
 			return true
 		})
 	}
-	walk(get(js, "data"))
+	walk(js.Get("data"))
 	if result.Bottom == after {
 		result.Bottom = ""
 	}

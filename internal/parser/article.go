@@ -21,7 +21,7 @@ func ParseGraphArticle(js gjson.Result) *types.Article {
 	article := jpath(tweet, "article", "articleResults", "result")
 	legacy := jfield(tweet, "legacy")
 
-	title := str(jfield(article, "title"))
+	title := jfield(article, "title").Str
 	if title == "" {
 		return nil
 	}
@@ -29,14 +29,14 @@ func ParseGraphArticle(js gjson.Result) *types.Article {
 	var articleTime time.Time
 	if publishedAt := getInt(jpath(article, "metadata", "firstPublishedAtSecs")); publishedAt > 0 {
 		articleTime = time.Unix(int64(publishedAt), 0).UTC()
-	} else if createdAt := str(jfield(legacy, "createdAt")); createdAt != "" {
+	} else if createdAt := jfield(legacy, "createdAt").Str; createdAt != "" {
 		articleTime = parseTwitterDate(createdAt)
 	}
 
 	cover := jpath(article, "coverMedia", "mediaInfo")
 	result := &types.Article{
 		Title:      title,
-		CoverImage: expImageURL(str(jfield(cover, "originalImgUrl"))),
+		CoverImage: expImageURL(jfield(cover, "originalImgUrl").Str),
 		CoverSize:  imageMediaSize(cover),
 		Time:       articleTime,
 		User:       parseUserResult(jpath(tweet, "core", "userResults", "result")),
@@ -50,8 +50,8 @@ func ParseGraphArticle(js gjson.Result) *types.Article {
 		Media:    map[string]types.ArticleMedia{},
 	}
 
-	if count := str(jpath(tweet, "views", "count")); count != "" {
-		if n, ok := nimParseInt(count); ok {
+	if count := jpath(tweet, "views", "count").Str; count != "" {
+		if n, ok := parseInt(count); ok {
 			result.Stats.Views = int(n)
 		}
 	}
@@ -76,14 +76,14 @@ func articleContent(result *types.Article, article gjson.Result) *types.Article 
 	contentState := jfield(article, "contentState", "content")
 	for _, blk := range arr(jfield(contentState, "blocks")) {
 		p := types.ArticleParagraph{
-			Text: str(jfield(blk, "text")),
-			Kind: str(jfield(blk, "blockKind", "type")),
+			Text: jfield(blk, "text").Str,
+			Kind: jfield(blk, "blockKind", "type").Str,
 		}
 		for _, s := range arr(jfield(blk, "inlineStyleRanges")) {
 			p.InlineStyles = append(p.InlineStyles, types.ArticleStyle{
 				Offset: getInt(jfield(s, "offset")),
 				Length: getInt(jfield(s, "length")),
-				Style:  str(jfield(s, "style")),
+				Style:  jfield(s, "style").Str,
 			})
 		}
 		for _, r := range arr(jfield(blk, "entityRanges")) {
@@ -97,32 +97,32 @@ func articleContent(result *types.Article, article gjson.Result) *types.Article 
 	}
 
 	for _, entry := range arr(jfield(contentState, "entityMap")) {
-		key, ok := nimParseInt(str(jfield(entry, "key")))
+		key, ok := parseInt(jfield(entry, "key").Str)
 		if !ok {
 			continue
 		}
 		value := jfield(entry, "value")
 		data := jfield(value, "data")
-		entity := types.ArticleEntity{Kind: str(jfield(value, "entityKind", "type"))}
+		entity := types.ArticleEntity{Kind: jfield(value, "entityKind", "type").Str}
 		switch entity.Kind {
 		case "LINK":
-			entity.URL = str(jfield(data, "url"))
+			entity.URL = jfield(data, "url").Str
 		case "MEDIA":
 			for _, mi := range arr(jfield(data, "mediaItems")) {
-				entity.MediaIDs = append(entity.MediaIDs, str(jfield(mi, "mediaId")))
+				entity.MediaIDs = append(entity.MediaIDs, jfield(mi, "mediaId").Str)
 			}
-			entity.Caption = str(jfield(data, "caption"))
+			entity.Caption = jfield(data, "caption").Str
 		case "TWEET":
-			entity.TweetID = str(jfield(data, "tweetId"))
+			entity.TweetID = jfield(data, "tweetId").Str
 		case "MARKDOWN":
-			entity.Markdown = str(jfield(data, "markdown"))
+			entity.Markdown = jfield(data, "markdown").Str
 		}
 		result.Entities[int(key)] = entity
 	}
 
 	for _, me := range arr(jfield(article, "mediaEntities")) {
 		mediaInfo := jfield(me, "mediaInfo")
-		typeName := str(jfield(mediaInfo, "typeName", "__typename"))
+		typeName := jfield(mediaInfo, "typeName", "__typename").Str
 		media := types.ArticleMedia{Kind: typeName}
 		if videoInfo := jfield(mediaInfo, "videoInfo"); notNull(videoInfo) {
 			media.Size = legacyMediaSize(mediaInfo)
@@ -130,22 +130,22 @@ func articleContent(result *types.Article, article gjson.Result) *types.Article 
 			switch typeName {
 			case "ApiGif":
 				if len(variants) > 0 {
-					media.URL = str(jfield(variants[0], "url"))
+					media.URL = jfield(variants[0], "url").Str
 				}
 			case "ApiVideo":
 				bestBitrate := -1
 				for _, v := range variants {
 					if bitrate := getInt(jfield(v, "bitrate")); bitrate > bestBitrate {
 						bestBitrate = bitrate
-						media.URL = str(jfield(v, "url"))
+						media.URL = jfield(v, "url").Str
 					}
 				}
 			}
 		} else if typeName == "ApiImage" {
 			media.Size = imageMediaSize(mediaInfo)
-			media.URL = expImageURL(str(jfield(mediaInfo, "originalImgUrl")))
+			media.URL = expImageURL(jfield(mediaInfo, "originalImgUrl").Str)
 		}
-		result.Media[str(jfield(me, "mediaId"))] = media
+		result.Media[jfield(me, "mediaId").Str] = media
 	}
 	return result
 }
